@@ -1,0 +1,1459 @@
+"""インタラクティブ・モバイル最適化HTMLダッシュボードデータ＆スタンドアロンHTML生成モジュール."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from src.evaluation.metrics import RESOLVED_STATUSES, build_verification_tables
+from src.features.pipeline import build_stock_features
+from src.features.sector_flow import compute_market_regime_series
+from src.runtime import OUTPUTS_DIR, load_all_configs
+from src.storage.repository import StockRepository
+
+
+def _clean_num(val: Any, digits: int = 2) -> float | None:
+    try:
+        f = float(val)
+        if np.isfinite(f):
+            return round(f, digits)
+        return None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_dashboard_payload(
+    repo: StockRepository,
+    config_hash: str,
+    run_mode: str = "EOD",
+    chart_bars: int = 45,
+) -> dict[str, Any]:
+    """SQLiteからダッシュボード描画用の完全なJSONペイロードを構築する."""
+    params, _, stocks_list, themes_map = load_all_configs()
+    stock_meta_by_code = {s["code"]: s for s in stocks_list}
+    themes_by_code = repo.get_stock_themes_map()
+
+    all_codes = [s["code"] for s in stocks_list]
+    price_map = repo.load_all_prices_dict(all_codes)
+
+    bench_raw = price_map.get("1306.T") if "1306.T" in price_map else price_map.get("^N225")
+    bench_feat = build_stock_features(bench_raw, params=params) if bench_raw is not None else None
+
+    feature_dfs: dict[str, pd.DataFrame] = {}
+    for code, df in price_map.items():
+        feature_dfs[code] = build_stock_features(df, params=params, benchmark_df=bench_feat)
+
+    regime_series = compute_market_regime_series(feature_dfs=feature_dfs, params=params)
+    latest_jp_date = (
+        str(bench_raw.iloc[-1]["date"])
+        if bench_raw is not None and not bench_raw.empty
+        else datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+    )
+    regime_info = regime_series.get(
+        latest_jp_date,
+        {"regime_bonus": 0.0, "regime_label": "中立", "reasons": []},
+    )
+
+    # 1. マクロ指標サマリー
+    macro_items: list[dict[str, Any]] = []
+    for s in stocks_list:
+        if s["asset_type"] != "MACRO_INDEX":
+            continue
+        fdf = feature_dfs.get(s["code"])
+        if fdf is None or fdf.empty:
+            continue
+        last = fdf.iloc[-1]
+        ma25 = _clean_num(last.get("ma25"), 2)
+        close = _clean_num(last.get("close"), 2)
+        above_ma25 = (close is not None and ma25 is not None and close >= ma25)
+        macro_items.append(
+            {
+                "code": s["code"],
+                "name": s["name"],
+                "date": str(last["date"]),
+                "close": close,
+                "ret_1d": _clean_num(last.get("ret_1d"), 2),
+                "ret_5d": _clean_num(last.get("ret_5d"), 2),
+                "ret_20d": _clean_num(last.get("ret_20d"), 2),
+                "above_ma25": above_ma25,
+                "currency": s.get("currency", "JPY"),
+            }
+        )
+
+    # 2. セクター・テーマ資金流入
+    flows_raw = repo.get_latest_sector_flows(target_date=latest_jp_date)
+    if not flows_raw:
+        flows_raw = repo.get_latest_sector_flows()
+
+    themes_flow: list[dict[str, Any]] = []
+    sector_etf_flow: list[dict[str, Any]] = []
+    for row in flows_raw:
+        item = {
+            "date": row["date"],
+            "group_type": row["group_type"],
+            "group_name": row["group_name"],
+            "flow_score": round(float(row["flow_score"]), 1),
+            "flow_delta_5d": round(float(row["flow_delta_5d"]), 1),
+            "is_emerging": bool(row["is_emerging"]),
+            "turnover_ratio_5_25": round(float(row["turnover_ratio_5_25"]), 2),
+            "rel_return_5d": round(float(row["rel_return_5d"]), 2),
+            "rel_return_20d": round(float(row["rel_return_20d"]), 2),
+            "above_ma25_ratio": round(float(row["above_ma25_ratio"]) * 100.0, 0),
+            "stock_count": int(row["stock_count"]),
+        }
+        if row["group_type"] == "THEME":
+            constituents = [
+                {"code": c, "name": stock_meta_by_code[c]["name"]}
+                for c in themes_map.get(row["group_name"], [])
+                if c in stock_meta_by_code
+            ]
+            item["constituents"] = constituents[:8]
+            themes_flow.append(item)
+        else:
+            sector_etf_flow.append(item)
+
+    emerging_themes = [t for t in themes_flow if t["is_emerging"]]
+
+    # 3. 最新シグナル (SHORT & MID を銘柄ごとに統合)
+    latest_sigs = repo.get_latest_daily_signals(config_hash=config_hash)
+    stocks_payload_map: dict[str, dict[str, Any]] = {}
+
+    for sig in latest_sigs:
+        code = sig["code"]
+        meta = stock_meta_by_code.get(code, {})
+        entry = stocks_payload_map.get(code)
+        if entry is None:
+            fdf = feature_dfs.get(code)
+            bars_list: list[dict[str, Any]] = []
+            ret_1d = None
+            ret_5d = None
+            as_of_bar_date = sig["signal_date"]
+            if fdf is not None and not fdf.empty:
+                tail = fdf.tail(chart_bars)
+                as_of_bar_date = str(fdf.iloc[-1]["date"])
+                ret_1d = _clean_num(fdf.iloc[-1].get("ret_1d"), 2)
+                ret_5d = _clean_num(fdf.iloc[-1].get("ret_5d"), 2)
+                for r in tail.itertuples(index=False):
+                    bars_list.append(
+                        {
+                            "d": str(r.date),
+                            "o": _clean_num(r.open, 2),
+                            "h": _clean_num(r.high, 2),
+                            "l": _clean_num(r.low, 2),
+                            "c": _clean_num(r.close, 2),
+                            "v": _clean_num(r.volume, 0),
+                            "ma5": _clean_num(r.ma5, 2),
+                            "ma25": _clean_num(r.ma25, 2),
+                            "ma75": _clean_num(r.ma75, 2),
+                            "bbu": _clean_num(r.bb_upper2, 2),
+                            "bbl": _clean_num(r.bb_lower2, 2),
+                            "sh1": _clean_num(r.dow_s_sh1, 2),
+                            "sl1": _clean_num(r.dow_s_sl1, 2),
+                        }
+                    )
+
+            entry = {
+                "code": code,
+                "name": sig["stock_name"],
+                "asset_type": sig["asset_type"],
+                "market": sig["market"],
+                "sector_name": sig["sector_name"],
+                "is_watchlist": bool(sig["is_watchlist"]),
+                "currency": sig["currency"],
+                "themes": themes_by_code.get(code, []),
+                "as_of_date": as_of_bar_date,
+                "ret_1d": ret_1d,
+                "ret_5d": ret_5d,
+                "close": round(float(sig["signal_close"]), 2),
+                "bars": bars_list,
+                "short": None,
+                "mid": None,
+            }
+            stocks_payload_map[code] = entry
+
+        details = json.loads(sig["indicator_details_json"])
+        rakuten = json.loads(sig["rakuten_order_json"])
+        horizon_key = "short" if sig["horizon"] == "SHORT" else "mid"
+        entry[horizon_key] = {
+            "base_score": round(float(sig["base_score"]), 1),
+            "base_rank": sig["base_rank"],
+            "option_bonus": round(float(sig["option_bonus"]), 1),
+            "sector_bonus": round(float(sig["sector_bonus"]), 1),
+            "regime_bonus": round(float(sig["regime_bonus"]), 1),
+            "adjusted_score": round(float(sig["adjusted_score"]), 1),
+            "adjusted_rank": sig["adjusted_rank"],
+            "style_tag": sig["style_tag"],
+            "style_label": details.get("style_label", sig["style_tag"]),
+            "tp_price": round(float(sig["tp_price"]), 2),
+            "tp_reason": sig["tp_reason"],
+            "sl_price": round(float(sig["sl_price"]), 2),
+            "sl_reason": sig["sl_reason"],
+            "risk_reward_ratio": round(float(sig["risk_reward_ratio"]), 2),
+            "risk_pct": round((float(sig["sl_price"]) / float(sig["signal_close"]) - 1.0) * 100.0, 2),
+            "reward_pct": round((float(sig["tp_price"]) / float(sig["signal_close"]) - 1.0) * 100.0, 2),
+            "rakuten_order_type": sig["rakuten_order_type"],
+            "rakuten_order": rakuten,
+            "details": details,
+        }
+
+    signals_list = list(stocks_payload_map.values())
+    signals_list.sort(
+        key=lambda x: (
+            (x["short"]["adjusted_score"] if x["short"] else 0.0),
+            1 if x["is_watchlist"] else 0,
+        ),
+        reverse=True,
+    )
+
+    # 4. 検証データ（バックテスト＋フォワード答え合わせ）
+    all_evals = repo.get_all_evaluated_signals(config_hash=config_hash)
+    verif_short = build_verification_tables(all_evals, horizon="SHORT")
+    verif_mid = build_verification_tables(all_evals, horizon="MID")
+
+    resolved_rows = [
+        r for r in all_evals
+        if r.get("status") in RESOLVED_STATUSES and r.get("base_rank") in ("S", "A", "B")
+    ]
+    resolved_rows.sort(key=lambda r: (str(r.get("exit_date") or ""), float(r.get("base_score") or 0)), reverse=True)
+    recent_resolved = [
+        {
+            "signal_date": r["signal_date"],
+            "code": r["code"],
+            "name": r["stock_name"],
+            "is_watchlist": bool(r["is_watchlist"]),
+            "horizon": r["horizon"],
+            "base_rank": r["base_rank"],
+            "base_score": round(float(r["base_score"]), 1),
+            "option_bonus": round(float(r["option_bonus"]), 1),
+            "style_tag": r["style_tag"],
+            "entry_open": _clean_num(r.get("actual_entry_open"), 2),
+            "exit_date": r.get("exit_date"),
+            "exit_price": _clean_num(r.get("exit_price"), 2),
+            "holding_days": r.get("holding_days"),
+            "return_pct": _clean_num(r.get("return_pct"), 2),
+            "r_multiple": _clean_num(r.get("r_multiple"), 2),
+            "mfe_pct": _clean_num(r.get("mfe_pct"), 2),
+            "mae_pct": _clean_num(r.get("mae_pct"), 2),
+            "status": r["status"],
+        }
+        for r in resolved_rows[:60]
+    ]
+
+    pending_rows = [
+        r for r in all_evals
+        if r.get("status") == "PENDING" and (r.get("base_rank") in ("S", "A") or r.get("is_watchlist"))
+    ]
+    pending_rows.sort(key=lambda r: (str(r.get("signal_date")), float(r.get("base_score") or 0)), reverse=True)
+    pending_sample = [
+        {
+            "signal_date": r["signal_date"],
+            "code": r["code"],
+            "name": r["stock_name"],
+            "is_watchlist": bool(r["is_watchlist"]),
+            "horizon": r["horizon"],
+            "base_rank": r["base_rank"],
+            "base_score": round(float(r["base_score"]), 1),
+            "style_tag": r["style_tag"],
+            "signal_close": _clean_num(r.get("signal_close"), 2),
+            "tp_price": _clean_num(r.get("tp_price"), 2),
+            "sl_price": _clean_num(r.get("sl_price"), 2),
+            "holding_days": r.get("holding_days", 0),
+            "return_pct": _clean_num(r.get("return_pct"), 2),
+        }
+        for r in pending_rows[:40]
+    ]
+
+    event_flash: list[dict[str, Any]] = []
+    ef_path = OUTPUTS_DIR / "event_flash_latest.json"
+    if ef_path.exists():
+        try:
+            loaded_ef = json.loads(ef_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_ef, list):
+                event_flash = loaded_ef
+        except Exception:
+            event_flash = []
+
+    now_jst = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M JST")
+    return {
+        "meta": {
+            "as_of_date": latest_jp_date,
+            "generated_at_jst": now_jst,
+            "run_mode": run_mode,
+            "regime": regime_info,
+            "total_scored": len(signals_list),
+            "watchlist_count": sum(1 for x in signals_list if x["is_watchlist"]),
+            "jp_equity_count": sum(1 for s in stocks_list if s["asset_type"] == "JP_EQUITY"),
+            "config_hash": config_hash,
+        },
+        "macro": macro_items,
+        "event_flash": event_flash,
+        "emerging_themes": emerging_themes,
+        "themes": themes_flow,
+        "sector_etfs": sector_etf_flow,
+        "signals": signals_list,
+        "verification": {
+            "short": verif_short,
+            "mid": verif_mid,
+            "recent_resolved": recent_resolved,
+            "pending_signals": pending_sample,
+        },
+    }
+
+
+def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> str:
+    """モバイル対応の単一ファイル完結型HTMLダッシュボードを生成する.
+
+    Args:
+        payload: build_dashboard_payload() の戻り値
+        standalone: True の場合、ブラウザ直開き用に :root ライト/ダークCSS変数フォールバックを含める。
+                    False の場合 (Antigravity Artifact用)、ホスト提供トークンのみを使用し :root 宣言を省く。
+    """
+    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+
+    standalone_css = ""
+    if standalone:
+        standalone_css = """
+  <style>
+    :root {
+      --background: #f8fafc;
+      --content: #ffffff;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --accent: #eff6ff;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #ea580c;
+      --chart-3: #9333ea;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0b1120;
+        --content: #111827;
+        --card: #111827;
+        --card-border: #1e293b;
+        --border: #1e293b;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --secondary: #1e293b;
+        --secondary-foreground: #e2e8f0;
+        --accent: #172554;
+        --success: #22c55e;
+        --warning: #f59e0b;
+        --error: #ef4444;
+        --chart-1: #60a5fa;
+        --chart-2: #fb923c;
+        --chart-3: #c084fc;
+      }
+    }
+  </style>"""
+
+    tailwind_tag = (
+        '<script src="https://cdn.tailwindcss.com"></script>'
+        if standalone
+        else '<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>'
+    )
+
+    html = f"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>日本株 テクニカル定量スコアリング＆精度検証</title>
+  {tailwind_tag}
+  {standalone_css}
+  <style>
+    body {{
+      background-color: var(--background);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }}
+    .no-scrollbar::-webkit-scrollbar {{ display: none; }}
+    .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
+    .tabular-nums {{ font-variant-numeric: tabular-nums; }}
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen">
+  <div id="app" class="max-w-6xl mx-auto px-3 sm:px-5 pb-20 pt-3 space-y-3">
+    <!-- Top Header & Regime Banner -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4 shadow-sm space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight">日本株 テクニカル定量スコアリング</h1>
+            <span id="mode-badge" class="text-xs px-2 py-0.5 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)]"></span>
+          </div>
+          <p id="asof-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5 tabular-nums"></p>
+        </div>
+        <div id="regime-box" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)]"></div>
+      </div>
+
+      <!-- Macro Strip -->
+      <div id="macro-strip" class="flex gap-2 overflow-x-auto no-scrollbar pb-0.5"></div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="flex gap-1.5 overflow-x-auto no-scrollbar bg-[var(--card)] border border-[var(--border)] rounded-xl p-1.5 sticky top-1 z-20 shadow-sm">
+      <button data-tab="signals" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
+        シグナル &amp; ★お気に入り
+      </button>
+      <button data-tab="themes" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
+        旬テーマ・資金流
+      </button>
+      <button data-tab="verification" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
+        精度検証・答え合わせ
+      </button>
+      <button data-tab="ops" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
+        スマホ運用・設定
+      </button>
+    </nav>
+
+    <!-- TAB 1: Signals & Watchlist -->
+    <section id="tab-signals" class="tab-panel space-y-3">
+      <!-- Compact Mobile Controls -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <!-- Horizon Toggle -->
+          <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary)] border border-[var(--border)]">
+            <button id="hz-short" class="hz-btn px-3 py-1.5 rounded-md text-xs font-bold transition-colors">短期 (数日〜2週)</button>
+            <button id="hz-mid" class="hz-btn px-3 py-1.5 rounded-md text-xs font-bold transition-colors">中期 (数週〜2ヶ月)</button>
+          </div>
+          <!-- Rank / Bonus Mode Toggle -->
+          <div class="flex items-center gap-2">
+            <label class="text-xs text-[var(--muted-foreground)] flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="sort-adjusted" type="checkbox" checked class="accent-[var(--primary)] w-3.5 h-3.5" />
+              <span>逆風キャップ付き実践ランクで表示・並べる</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Quick Filter Pills -->
+        <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5" id="filter-pills">
+          <button data-filter="WATCHLIST" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">★お気に入り</button>
+          <button data-filter="ALL" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">全銘柄</button>
+          <button data-filter="SA_ONLY" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">S・A推奨のみ</button>
+          <button data-filter="DIP_BUY" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">押し目・安値拾い</button>
+          <button data-filter="REVERSAL" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">トレンド転換</button>
+          <button data-filter="BREAKOUT" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">高値ブレイク</button>
+          <button data-filter="TAILWIND" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">旬テーマ追い風</button>
+        </div>
+
+        <!-- Search & Active Theme Badge -->
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="search-input" type="search" placeholder="コード・銘柄名・テーマ検索 (例: 7011, フジクラ, 半導体)"
+            class="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)] placeholder-[var(--muted-foreground)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]" />
+          <div id="active-theme-chip" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-[var(--accent)] text-[var(--primary)] border border-[var(--border)]">
+            <span id="active-theme-name"></span>
+            <button id="clear-theme-btn" class="font-bold px-1">✕</button>
+          </div>
+          <span id="signals-count" class="text-xs text-[var(--muted-foreground)] tabular-nums"></span>
+        </div>
+      </div>
+
+      <!-- Signals Card List (Mobile-friendly) -->
+      <div id="signals-list" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+    </section>
+
+    <!-- TAB 2: Hot Themes & Sector Flows -->
+    <section id="tab-themes" class="tab-panel hidden space-y-3">
+      <div id="event-flash-box" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h2 class="text-sm font-bold flex items-center gap-1.5">⚡ イベント初動・PTS速報レーン（材料→PTS許容→T+2利確）</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">国策/機関声明・新テーマ速報対応</span>
+        </div>
+        <div id="event-flash-list" class="space-y-2"></div>
+      </div>
+
+      <div id="emerging-banner" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold flex items-center gap-1.5">🔥 初動急浮上テーマ（5日間で資金急増）</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">タップで銘柄抽出</span>
+        </div>
+        <div id="emerging-cards" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h2 class="text-sm font-bold"><span id="themes-title-count">カスタム27テーマ</span> 資金流入ランキング</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">5日/25日売買代金比 × 対TOPIX相対強弱 × 25MA上比率</span>
+        </div>
+        <div id="themes-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h2 class="text-sm font-bold">東証17業種ETF ＆ 半導体ETF 資金動向</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">市場全体のセクターローテーション把握</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs text-left border-collapse tabular-nums">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-2 pr-2">業種ETF</th>
+                <th class="py-2 px-2 text-right">流入スコア</th>
+                <th class="py-2 px-2 text-right">5日変化</th>
+                <th class="py-2 px-2 text-right">代金倍率</th>
+                <th class="py-2 px-2 text-right">対TOPIX 5日</th>
+                <th class="py-2 pl-2 text-right">対TOPIX 20日</th>
+              </tr>
+            </thead>
+            <tbody id="sector-etf-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Verification & Accuracy -->
+    <section id="tab-verification" class="tab-panel hidden space-y-3">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold">2年間ゼロ・ルックアヘッド検証成績（日本株実データ）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">判定翌日始値エントリー・同日衝突は保守的に損切り優先・ギャップ飛び過ぎ見送り除外</p>
+          </div>
+          <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary)] border border-[var(--border)]">
+            <button id="vhz-short" class="vhz-btn px-3 py-1 rounded-md text-xs font-bold">短期 (10日上限)</button>
+            <button id="vhz-mid" class="vhz-btn px-3 py-1 rounded-md text-xs font-bold">中期 (30日上限)</button>
+          </div>
+        </div>
+
+        <!-- Summary Tables Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div class="border border-[var(--primary)]/40 rounded-lg p-2.5 space-y-1.5 bg-[var(--accent)]/20">
+            <h3 class="text-xs font-bold text-[var(--primary)]">①-A 逆風キャップ付き実践ランク別 (推奨運用)</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs tabular-nums">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-1.5 text-left">実践ランク</th>
+                    <th class="py-1.5 text-right">確定数</th>
+                    <th class="py-1.5 text-right">勝率</th>
+                    <th class="py-1.5 text-right">平均損益</th>
+                    <th class="py-1.5 text-right">PF</th>
+                    <th class="py-1.5 text-right">平均R</th>
+                    <th class="py-1.5 text-right">MFE/MAE</th>
+                  </tr>
+                </thead>
+                <tbody id="verif-adj-rank-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="border border-[var(--border)] rounded-lg p-2.5 space-y-1.5">
+            <h3 class="text-xs font-bold text-[var(--muted-foreground)]">①-B 純粋テクニカル基本ランク別 (補正前)</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs tabular-nums">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-1.5 text-left">基本ランク</th>
+                    <th class="py-1.5 text-right">確定数</th>
+                    <th class="py-1.5 text-right">勝率</th>
+                    <th class="py-1.5 text-right">平均損益</th>
+                    <th class="py-1.5 text-right">PF</th>
+                    <th class="py-1.5 text-right">平均R</th>
+                    <th class="py-1.5 text-right">MFE/MAE</th>
+                  </tr>
+                </thead>
+                <tbody id="verif-rank-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="lg:col-span-2 border border-[var(--border)] rounded-lg p-2.5 space-y-1.5">
+            <h3 class="text-xs font-bold text-[var(--muted-foreground)]">② スタイルタグ別（全ランク vs S・A抽出）</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs tabular-nums">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-1.5 text-left">スタイル</th>
+                    <th class="py-1.5 text-right">確定数</th>
+                    <th class="py-1.5 text-right">勝率</th>
+                    <th class="py-1.5 text-right">平均損益</th>
+                    <th class="py-1.5 text-right">PF</th>
+                    <th class="py-1.5 text-right">平均R</th>
+                  </tr>
+                </thead>
+                <tbody id="verif-style-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="border border-[var(--border)] rounded-lg p-2.5 space-y-1.5">
+          <h3 class="text-xs font-bold text-[var(--muted-foreground)]">③ 旬セクター・地合いオプション補正の効果比較（B以上対象）</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs tabular-nums">
+              <thead>
+                <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                  <th class="py-1.5 text-left">外部環境オプション</th>
+                  <th class="py-1.5 text-right">確定数</th>
+                  <th class="py-1.5 text-right">勝率</th>
+                  <th class="py-1.5 text-right">TP到達率</th>
+                  <th class="py-1.5 text-right">平均損益</th>
+                  <th class="py-1.5 text-right">PF</th>
+                  <th class="py-1.5 text-right">平均R</th>
+                </tr>
+              </thead>
+              <tbody id="verif-option-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Resolved & Pending -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h3 class="text-sm font-bold">直近の答え合わせ結果（S/A/B）</h3>
+          <span class="text-xs text-[var(--muted-foreground)]">フォワード追跡中の未決着: <strong id="pending-count">0</strong>件</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs tabular-nums whitespace-nowrap">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-1.5 pr-2 text-left">判定日</th>
+                <th class="py-1.5 px-2 text-left">銘柄</th>
+                <th class="py-1.5 px-2 text-center">軸/ランク</th>
+                <th class="py-1.5 px-2 text-left">スタイル</th>
+                <th class="py-1.5 px-2 text-right">買値→売値</th>
+                <th class="py-1.5 px-2 text-right">損益 / R</th>
+                <th class="py-1.5 pl-2 text-center">決着</th>
+              </tr>
+            </thead>
+            <tbody id="resolved-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Smartphone Operations Guide -->
+    <section id="tab-ops" class="tab-panel hidden space-y-3">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3 text-xs sm:text-sm leading-relaxed">
+        <h2 class="text-base font-bold">PC起動不要・スマホ自動配信の運用ガイド</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
+            <h3 class="font-bold">1. 1日3回の自動スケジュール (.github/workflows)</h3>
+            <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
+              <li><strong>07:30 JST (寄り前)</strong>: 米国SOX・NASDAQ・ドル円を反映した地合い速報</li>
+              <li><strong>12:00 JST (前場引け)</strong>: 20分ディレイデータで当日の資金流入テーマ速報</li>
+              <li><strong>16:00 JST (大引け確定)</strong>: 確定日足スコアリング＋過去ログ自動答え合わせ＋SQLite蓄積</li>
+            </ul>
+          </div>
+          <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
+            <h3 class="font-bold">2. スマホからの確認＆楽天iSPEED入力</h3>
+            <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
+              <li>GitHub Pages URLをスマホ「ホーム画面に追加」でアプリ化</li>
+              <li>Discord / Slack Webhookを設定すれば、16時にS/A銘柄と旬テーマTOP3を自動通知</li>
+              <li>各銘柄の詳細モーダルにある<strong>iSPEED注文レシピ</strong>(IFO / IFDトレイリング / リザーブ)をそのまま入力</li>
+            </ul>
+          </div>
+          <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
+            <h3 class="font-bold">3. 監視銘柄・テーマ・配点のカスタマイズ</h3>
+            <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
+              <li><code>config/universe.yaml</code>: 監視銘柄（現在45銘柄登録済み）の追加・削除</li>
+              <li><code>config/themes.yaml</code>: 新しい旬テーマと代表銘柄をいつでも追記可能</li>
+              <li><code>config/scoring_params.yaml</code>: 各指標の配点、ATR損切り/利確倍率、RRガードレールを調整</li>
+            </ul>
+          </div>
+          <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
+            <h3 class="font-bold">4. 精度検証とPhase 2拡張</h3>
+            <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
+              <li><code>config_snapshots</code> テーブルに設定ハッシュを自動記録し、チューニング前後の成績比較が可能</li>
+              <li><code>supply_demand_weekly</code> テーブルと <code>src/fetcher/supply_demand.py</code> によりJPX信用残・機関空売りを後から無停止で組み込み可能</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Detail Modal / Sheet (Mobile-first) -->
+  <div id="detail-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4">
+    <div class="bg-[var(--card)] border border-[var(--border)] w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 space-y-3 shadow-2xl">
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border)]">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span id="md-code" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--secondary)]"></span>
+            <h2 id="md-name" class="text-base sm:text-lg font-bold truncate"></h2>
+            <span id="md-star" class="text-xs font-bold text-[var(--warning)]"></span>
+          </div>
+          <p id="md-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></p>
+        </div>
+        <button id="md-close" class="px-2.5 py-1 rounded-lg bg-[var(--secondary)] text-xs font-bold shrink-0">閉じる ✕</button>
+      </div>
+
+      <!-- Score Summary Header -->
+      <div id="md-score-banner" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+
+      <!-- Candlestick + TP/SL Canvas -->
+      <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-xl p-2 space-y-1">
+        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] px-1 flex-wrap gap-1">
+          <span>日足チャート (直近45本: MA5/25/75・BB±2σ・ダウ節目)</span>
+          <div class="flex items-center gap-2 tabular-nums">
+            <span class="text-[var(--success)] font-semibold">--- TP(利確)</span>
+            <span class="text-[var(--error)] font-semibold">--- SL(損切)</span>
+          </div>
+        </div>
+        <div class="w-full overflow-x-auto">
+          <canvas id="stock-chart" class="w-full block" style="height: 240px;"></canvas>
+        </div>
+      </div>
+
+      <!-- 5-Pillar Breakdown & Option Bonus -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div class="border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <h3 class="font-bold">テクニカル5項目内訳（基本点 100点満点）</h3>
+          <div id="md-pillars" class="space-y-1.5"></div>
+          <div id="md-notes" class="text-xs text-[var(--muted-foreground)] pt-1 border-t border-[var(--border)]"></div>
+        </div>
+
+        <div class="border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="font-bold">楽天証券 iSPEED 注文レシピ</h3>
+            <span id="md-order-type" class="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--primary)] font-bold"></span>
+          </div>
+          <div id="md-order-body" class="space-y-1.5 tabular-nums"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DATA = {payload_json};
+
+    const state = {{
+      tab: "signals",
+      horizon: "short",
+      verifHorizon: "short",
+      filter: "WATCHLIST",
+      sortAdjusted: true,
+      search: "",
+      themeFilter: "",
+      selectedCode: null,
+    }};
+
+    const RANK_STYLE = {{
+      S: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/40",
+      A: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/40",
+      B: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40",
+      C: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30",
+    }};
+
+    const STYLE_LABELS = {{
+      DIP_BUY: "押し目・安値拾い型",
+      REVERSAL: "トレンド転換型",
+      BREAKOUT: "高値ブレイク型",
+    }};
+
+    const OPTION_LABELS = {{
+      TAILWIND: "追い風 (+4pt以上)",
+      NEUTRAL: "中立 (-1〜+4pt未満)",
+      HEADWIND: "逆風 (-1pt未満)",
+    }};
+
+    function fmtPrice(val, currency) {{
+      if (val === null || val === undefined) return "—";
+      if (currency === "USD") return "$" + Number(val).toFixed(2);
+      return Number(val).toLocaleString("ja-JP", {{ maximumFractionDigits: 1 }}) + "円";
+    }}
+
+    function fmtPct(val) {{
+      if (val === null || val === undefined) return "—";
+      const n = Number(val);
+      return (n >= 0 ? "+" : "") + n.toFixed(2) + "%";
+    }}
+
+    function pctClass(val) {{
+      if (val === null || val === undefined) return "text-[var(--muted-foreground)]";
+      return Number(val) >= 0 ? "text-[var(--success)]" : "text-[var(--error)]";
+    }}
+
+    function renderHeader() {{
+      const m = DATA.meta;
+      document.getElementById("mode-badge").textContent = m.run_mode === "EOD" ? "大引け確定便" : "場中/寄り前速報";
+      document.getElementById("asof-sub").textContent =
+        `基準日: ${{m.as_of_date}} ｜ 更新: ${{m.generated_at_jst}} ｜ 分析: ${{m.total_scored}}銘柄 (★お気に入り ${{m.watchlist_count}}件)`;
+
+      const reg = m.regime || {{}};
+      const rb = Number(reg.regime_bonus || 0);
+      const rColor = rb >= 2 ? "text-[var(--success)]" : rb <= -2 ? "text-[var(--error)]" : "text-[var(--warning)]";
+      const reasons = (reg.reasons || []).slice(0, 2).join("・") || "標準地合い";
+      document.getElementById("regime-box").innerHTML = `
+        <div class="text-xs">
+          <div class="text-[var(--muted-foreground)]">日本株地合い</div>
+          <div class="font-bold ${{rColor}} tabular-nums">${{reg.regime_label || "中立"}} (${{rb >= 0 ? "+" : ""}}${{rb.toFixed(1)}}pt)</div>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)] hidden sm:block border-l border-[var(--border)] pl-2">${{reasons}}</div>
+      `;
+
+      const strip = document.getElementById("macro-strip");
+      strip.innerHTML = (DATA.macro || []).map(x => {{
+        const cStr = x.close !== null ? Number(x.close).toLocaleString("ja-JP", {{ maximumFractionDigits: 2 }}) : "—";
+        const r1 = x.ret_1d;
+        return `
+          <div class="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] min-w-[110px]">
+            <div class="text-xs text-[var(--muted-foreground)] truncate">${{x.name}}</div>
+            <div class="flex items-baseline justify-between gap-2 tabular-nums mt-0.5">
+              <span class="text-xs font-bold">${{cStr}}</span>
+              <span class="text-xs font-semibold ${{pctClass(r1)}}">${{fmtPct(r1)}}</span>
+            </div>
+          </div>
+        `;
+      }}).join("");
+    }}
+
+    function renderTabs() {{
+      document.querySelectorAll(".tab-btn").forEach(btn => {{
+        const active = btn.dataset.tab === state.tab;
+        btn.className = `tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${{
+          active
+            ? "bg-[var(--primary)] text-[var(--primary-foreground)] shadow-sm"
+            : "text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
+        }}`;
+      }});
+      document.querySelectorAll(".tab-panel").forEach(p => {{
+        p.classList.toggle("hidden", p.id !== "tab-" + state.tab);
+      }});
+    }}
+
+    function renderSignalsTab() {{
+      const isShort = state.horizon === "short";
+      document.getElementById("hz-short").className = `hz-btn px-3 py-1.5 rounded-md text-xs font-bold ${{isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+      document.getElementById("hz-mid").className = `hz-btn px-3 py-1.5 rounded-md text-xs font-bold ${{!isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+
+      document.querySelectorAll(".f-pill").forEach(btn => {{
+        const active = btn.dataset.filter === state.filter;
+        btn.className = `f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border shrink-0 transition-colors ${{
+          active
+            ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent"
+            : "bg-[var(--secondary)] text-[var(--foreground)] border-[var(--border)]"
+        }}`;
+      }});
+
+      const themeChip = document.getElementById("active-theme-chip");
+      if (state.themeFilter) {{
+        themeChip.classList.remove("hidden");
+        themeChip.classList.add("flex");
+        document.getElementById("active-theme-name").textContent = "テーマ: " + state.themeFilter;
+      }} else {{
+        themeChip.classList.add("hidden");
+        themeChip.classList.remove("flex");
+      }}
+
+      const q = state.search.trim().toLowerCase();
+      const filtered = (DATA.signals || []).filter(item => {{
+        const sc = item[state.horizon];
+        if (!sc) return false;
+        if (state.themeFilter && !(item.themes || []).includes(state.themeFilter)) return false;
+        if (state.filter === "WATCHLIST" && !item.is_watchlist) return false;
+        const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
+        if (state.filter === "SA_ONLY" && !["S", "A"].includes(activeRank)) return false;
+        if (["DIP_BUY", "REVERSAL", "BREAKOUT"].includes(state.filter) && sc.style_tag !== state.filter) return false;
+        if (state.filter === "TAILWIND" && sc.option_bonus < 4.0) return false;
+        if (q) {{
+          const hay = `${{item.code}} ${{item.name}} ${{item.sector_name}} ${{(item.themes || []).join(" ")}}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }}
+        return true;
+      }});
+
+      filtered.sort((a, b) => {{
+        const sa = a[state.horizon];
+        const sb = b[state.horizon];
+        const va = state.sortAdjusted ? sa.adjusted_score : sa.base_score;
+        const vb = state.sortAdjusted ? sb.adjusted_score : sb.base_score;
+        if (vb !== va) return vb - va;
+        return (b.is_watchlist ? 1 : 0) - (a.is_watchlist ? 1 : 0);
+      }});
+
+      document.getElementById("signals-count").textContent = `${{filtered.length}}銘柄表示`;
+
+      const listEl = document.getElementById("signals-list");
+      if (!filtered.length) {{
+        listEl.innerHTML = `<div class="col-span-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">該当する銘柄がありません。フィルタ条件を緩めてお試しください。</div>`;
+        return;
+      }}
+
+      listEl.innerHTML = filtered.slice(0, 120).map(item => {{
+        const sc = item[state.horizon];
+        const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
+        const rkCls = RANK_STYLE[activeRank] || RANK_STYLE.C;
+        const optSign = sc.option_bonus >= 0 ? "+" : "";
+        const optCls = sc.option_bonus >= 4 ? "text-[var(--success)]" : sc.option_bonus <= -2 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]";
+        const themeTags = (item.themes || []).slice(0, 2).map(t => `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">${{t}}</span>`).join("");
+        const capBadge = (sc.adjusted_rank && sc.base_rank !== sc.adjusted_rank)
+          ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold">基本${{sc.base_rank}}→実践${{sc.adjusted_rank}}</span>`
+          : "";
+
+        return `
+          <article onclick="openDetail('${{item.code}}')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-xl p-3 space-y-2 transition-colors shadow-sm">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  ${{item.is_watchlist ? '<span class="text-[var(--warning)] text-sm leading-none">★</span>' : ''}}
+                  <span class="font-mono text-xs text-[var(--muted-foreground)]">${{item.code}}</span>
+                  <span class="font-bold text-sm truncate">${{item.name}}</span>
+                  <span class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">${{item.market}}</span>
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs">
+                  <span class="px-2 py-0.5 rounded-md font-medium bg-[var(--accent)] text-[var(--primary)]">${{sc.style_label}}</span>
+                  ${{capBadge}}
+                  ${{themeTags}}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <div class="text-right tabular-nums">
+                  <div class="text-xs text-[var(--muted-foreground)]">${{state.sortAdjusted ? "基本 / 実践総合" : "基本 / 補正後"}}</div>
+                  <div class="text-sm font-bold">${{sc.base_score.toFixed(0)}} <span class="text-xs ${{optCls}}">(${{optSign}}${{sc.option_bonus.toFixed(0)}})</span> → ${{sc.adjusted_score.toFixed(0)}}</div>
+                </div>
+                <div class="w-9 h-9 rounded-lg border flex items-center justify-center font-extrabold text-base ${{rkCls}}">
+                  ${{activeRank}}
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--border)] text-xs tabular-nums">
+              <div>
+                <div class="text-[var(--muted-foreground)]">終値 (前日比)</div>
+                <div class="font-semibold">${{fmtPrice(item.close, item.currency)}} <span class="${{pctClass(item.ret_1d)}}">${{fmtPct(item.ret_1d)}}</span></div>
+              </div>
+              <div>
+                <div class="text-[var(--muted-foreground)]">推奨利確(TP)</div>
+                <div class="font-semibold text-[var(--success)]">${{fmtPrice(sc.tp_price, item.currency)}} (${{fmtPct(sc.reward_pct)}})</div>
+              </div>
+              <div>
+                <div class="text-[var(--muted-foreground)]">推奨損切(SL)</div>
+                <div class="font-semibold text-[var(--error)]">${{fmtPrice(sc.sl_price, item.currency)}} (${{fmtPct(sc.risk_pct)}})</div>
+              </div>
+              <div>
+                <div class="text-[var(--muted-foreground)]">RR比 / 楽天注文</div>
+                <div class="font-semibold">1 : ${{sc.risk_reward_ratio.toFixed(2)}}</div>
+              </div>
+            </div>
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}</span>
+              <span class="font-medium text-[var(--primary)]">${{sc.rakuten_order_type}} ▸</span>
+            </div>
+          </article>
+        `;
+      }}).join("");
+    }}
+
+    function filterByTheme(themeName) {{
+      state.themeFilter = themeName;
+      state.filter = "ALL";
+      state.tab = "signals";
+      renderTabs();
+      renderSignalsTab();
+    }}
+
+    function renderThemesTab() {{
+      const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const titleEl = document.getElementById("themes-title-count");
+      if (titleEl) titleEl.textContent = `カスタム${{(DATA.themes || []).length}}テーマ`;
+
+      const ef = DATA.event_flash || [];
+      const efBox = document.getElementById("event-flash-box");
+      if (efBox) {{
+        if (ef.length) {{
+          efBox.classList.remove("hidden");
+          document.getElementById("event-flash-list").innerHTML = ef.map(ev => {{
+            const tierCls = ev.tier === 1
+              ? "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/40"
+              : ev.tier === 2
+                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40"
+                : "bg-[var(--secondary)] text-[var(--muted-foreground)] border-[var(--border)]";
+            const safeLink = (ev.headline_link || "").startsWith("http") ? esc(ev.headline_link) : "";
+            const headlineHtml = safeLink
+              ? `<a href="${{safeLink}}" target="_blank" rel="noopener noreferrer" class="underline hover:text-[var(--primary)]">${{esc(ev.headline)}}</a>`
+              : esc(ev.headline);
+            const playsHtml = (ev.pure_plays || []).slice(0, 3).map(pp => `
+              <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs space-y-0.5 tabular-nums">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="font-bold truncate">${{esc(pp.code)}} ${{esc(pp.name)}}</span>
+                  <span class="text-[var(--muted-foreground)]">${{pp.close != null ? fmtPrice(pp.close, "JPY") : "—"}}</span>
+                </div>
+                <div class="text-[var(--muted-foreground)]">
+                  PTS上限 <strong class="text-[var(--warning)]">${{pp.pts_max_price != null ? fmtPrice(pp.pts_max_price, "JPY") : "—"}}</strong> ｜
+                  T+2目標 <strong class="text-[var(--success)]">${{pp.t2_target_price != null ? fmtPrice(pp.t2_target_price, "JPY") : "—"}}</strong> ｜
+                  SL <strong class="text-[var(--error)]">${{pp.fast_sl_price != null ? fmtPrice(pp.fast_sl_price, "JPY") : "—"}}</strong>
+                </div>
+                <div class="text-[11px] text-[var(--muted-foreground)] truncate">${{esc(pp.pts_note || "")}}</div>
+              </div>
+            `).join("");
+            return `
+              <div class="p-2.5 rounded-xl bg-[var(--secondary)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="px-1.5 py-0.5 rounded border text-[11px] font-bold ${{tierCls}}">${{esc(ev.tier_label)}}</span>
+                    <button onclick="filterByTheme('${{esc(ev.theme)}}')" class="text-xs font-bold text-[var(--primary)] hover:underline">${{esc(ev.theme)}}</button>
+                  </div>
+                  <span class="text-[11px] text-[var(--muted-foreground)]">${{esc(ev.published_jst)}} (関連${{ev.hit_count || 1}}件)</span>
+                </div>
+                <div class="text-xs font-semibold leading-snug">${{headlineHtml}}</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5">${{playsHtml}}</div>
+                <div class="text-[11px] text-[var(--muted-foreground)]">${{esc(ev.exit_rule || "")}}</div>
+              </div>
+            `;
+          }}).join("");
+        }} else {{
+          efBox.classList.add("hidden");
+        }}
+      }}
+
+      const em = DATA.emerging_themes || [];
+      const emBanner = document.getElementById("emerging-banner");
+      if (em.length) {{
+        emBanner.classList.remove("hidden");
+        document.getElementById("emerging-cards").innerHTML = em.map(t => `
+          <div onclick="filterByTheme('${{t.group_name}}')" class="cursor-pointer p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] hover:border-[var(--primary)] space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-xs sm:text-sm">${{t.group_name}}</span>
+              <span class="text-xs font-bold text-[var(--warning)] tabular-nums">${{t.flow_score}}pt (+${{t.flow_delta_5d}})</span>
+            </div>
+            <div class="text-xs text-[var(--muted-foreground)] tabular-nums">
+              代金倍率 ${{t.turnover_ratio_5_25}}x ｜ 対TOPIX5日 ${{fmtPct(t.rel_return_5d)}}
+            </div>
+          </div>
+        `).join("");
+      }}
+
+      document.getElementById("themes-grid").innerHTML = (DATA.themes || []).map((t, idx) => {{
+        const barColor = t.flow_score >= 65 ? "bg-[var(--success)]" : t.flow_score >= 45 ? "bg-[var(--primary)]" : "bg-[var(--muted-foreground)]";
+        const stocksStr = (t.constituents || []).slice(0, 4).map(c => c.name).join("・");
+        return `
+          <div onclick="filterByTheme('${{t.group_name}}')" class="cursor-pointer p-3 rounded-xl bg-[var(--secondary)] border border-[var(--border)] hover:border-[var(--primary)] space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-mono text-[var(--muted-foreground)]">#${{idx + 1}}</span>
+                <span class="font-bold text-xs sm:text-sm truncate">${{t.group_name}}</span>
+                ${{t.is_emerging ? '<span class="text-xs">🔥</span>' : ''}}
+              </div>
+              <span class="font-bold text-sm tabular-nums">${{t.flow_score}}</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-[var(--card)] overflow-hidden">
+              <div class="h-full ${{barColor}}" style="width: ${{Math.min(100, t.flow_score)}}%"></div>
+            </div>
+            <div class="grid grid-cols-3 gap-1 text-xs tabular-nums text-[var(--muted-foreground)]">
+              <div>代金 <strong class="text-[var(--foreground)]">${{t.turnover_ratio_5_25}}x</strong></div>
+              <div>5日RS <strong class="${{pctClass(t.rel_return_5d)}}">${{fmtPct(t.rel_return_5d)}}</strong></div>
+              <div>25MA上 <strong class="text-[var(--foreground)]">${{t.above_ma25_ratio}}%</strong></div>
+            </div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">主力: ${{stocksStr}}</div>
+          </div>
+        `;
+      }}).join("");
+
+      document.getElementById("sector-etf-tbody").innerHTML = (DATA.sector_etfs || []).map(e => `
+        <tr class="border-b border-[var(--border)]">
+          <td class="py-2 pr-2 font-medium">${{e.group_name}}</td>
+          <td class="py-2 px-2 text-right font-bold">${{e.flow_score}}</td>
+          <td class="py-2 px-2 text-right ${{e.flow_delta_5d >= 0 ? "text-[var(--success)]" : "text-[var(--error)]"}}">${{e.flow_delta_5d >= 0 ? "+" : ""}}${{e.flow_delta_5d}}</td>
+          <td class="py-2 px-2 text-right">${{e.turnover_ratio_5_25}}x</td>
+          <td class="py-2 px-2 text-right ${{pctClass(e.rel_return_5d)}}">${{fmtPct(e.rel_return_5d)}}</td>
+          <td class="py-2 pl-2 text-right ${{pctClass(e.rel_return_20d)}}">${{fmtPct(e.rel_return_20d)}}</td>
+        </tr>
+      `).join("");
+    }}
+
+    function renderVerificationTab() {{
+      const isShort = state.verifHorizon === "short";
+      document.getElementById("vhz-short").className = `vhz-btn px-3 py-1 rounded-md text-xs font-bold ${{isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+      document.getElementById("vhz-mid").className = `vhz-btn px-3 py-1 rounded-md text-xs font-bold ${{!isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+
+      const v = DATA.verification[state.verifHorizon];
+      const renderRankRows = tbl => ["S", "A", "B", "C"].map(rk => {{
+        const s = (tbl && tbl[rk]) || {{ resolved: 0, win_rate: 0, avg_return_pct: 0, profit_factor: 0, avg_r: 0, avg_mfe_pct: 0, avg_mae_pct: 0 }};
+        return `
+          <tr class="border-b border-[var(--border)]">
+            <td class="py-1.5 font-bold">${{rk}}ランク</td>
+            <td class="py-1.5 text-right">${{s.resolved}}</td>
+            <td class="py-1.5 text-right font-semibold">${{s.win_rate}}%</td>
+            <td class="py-1.5 text-right ${{pctClass(s.avg_return_pct)}}">${{fmtPct(s.avg_return_pct)}}</td>
+            <td class="py-1.5 text-right font-bold">${{s.profit_factor.toFixed(2)}}</td>
+            <td class="py-1.5 text-right">${{s.avg_r >= 0 ? "+" : ""}}${{s.avg_r.toFixed(2)}}R</td>
+            <td class="py-1.5 text-right text-[var(--muted-foreground)]">+${{s.avg_mfe_pct}}% / ${{s.avg_mae_pct}}%</td>
+          </tr>
+        `;
+      }}).join("");
+
+      const adjEl = document.getElementById("verif-adj-rank-tbody");
+      if (adjEl) adjEl.innerHTML = renderRankRows(v.by_adj_rank || v.by_rank);
+      document.getElementById("verif-rank-tbody").innerHTML = renderRankRows(v.by_rank);
+
+      document.getElementById("verif-style-tbody").innerHTML = ["DIP_BUY", "REVERSAL", "BREAKOUT"].map(st => {{
+        const s = v.by_style[st];
+        const sa = v.by_sa_style[st];
+        return `
+          <tr class="border-b border-[var(--border)]">
+            <td class="py-1.5 font-medium">${{STYLE_LABELS[st]}} <span class="text-[var(--muted-foreground)]">(S/A)</span></td>
+            <td class="py-1.5 text-right">${{s.resolved}} (${{sa.resolved}})</td>
+            <td class="py-1.5 text-right">${{s.win_rate}}% (${{sa.win_rate}}%)</td>
+            <td class="py-1.5 text-right ${{pctClass(sa.avg_return_pct)}}">${{fmtPct(s.avg_return_pct)}} (${{fmtPct(sa.avg_return_pct)}})</td>
+            <td class="py-1.5 text-right font-bold">${{s.profit_factor.toFixed(2)}} (${{sa.profit_factor.toFixed(2)}})</td>
+            <td class="py-1.5 text-right">${{sa.avg_r >= 0 ? "+" : ""}}${{sa.avg_r.toFixed(2)}}R</td>
+          </tr>
+        `;
+      }}).join("");
+
+      document.getElementById("verif-option-tbody").innerHTML = ["TAILWIND", "NEUTRAL", "HEADWIND"].map(k => {{
+        const s = v.by_option[k];
+        return `
+          <tr class="border-b border-[var(--border)]">
+            <td class="py-1.5 font-medium">${{OPTION_LABELS[k]}}</td>
+            <td class="py-1.5 text-right">${{s.resolved}}</td>
+            <td class="py-1.5 text-right">${{s.win_rate}}%</td>
+            <td class="py-1.5 text-right">${{s.tp_rate}}%</td>
+            <td class="py-1.5 text-right ${{pctClass(s.avg_return_pct)}}">${{fmtPct(s.avg_return_pct)}}</td>
+            <td class="py-1.5 text-right font-bold">${{s.profit_factor.toFixed(2)}}</td>
+            <td class="py-1.5 text-right">${{s.avg_r >= 0 ? "+" : ""}}${{s.avg_r.toFixed(2)}}R</td>
+          </tr>
+        `;
+      }}).join("");
+
+      document.getElementById("pending-count").textContent = (v.overall.pending || 0);
+      const statusBadge = st => {{
+        if (st === "WIN_TP") return `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold">TP利確</span>`;
+        if (st === "LOSS_SL") return `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-bold">SL損切</span>`;
+        return `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">期限決済</span>`;
+      }};
+
+      document.getElementById("resolved-tbody").innerHTML = (DATA.verification.recent_resolved || []).map(r => `
+        <tr class="border-b border-[var(--border)]">
+          <td class="py-1.5 pr-2">${{r.signal_date}}</td>
+          <td class="py-1.5 px-2 font-medium">${{r.is_watchlist ? "★" : ""}}${{r.code}} ${{r.name}}</td>
+          <td class="py-1.5 px-2 text-center font-bold">${{r.horizon === "SHORT" ? "短" : "中"}}/${{r.base_rank}}</td>
+          <td class="py-1.5 px-2">${{STYLE_LABELS[r.style_tag] || r.style_tag}}</td>
+          <td class="py-1.5 px-2 text-right">${{r.entry_open}} → ${{r.exit_price}}</td>
+          <td class="py-1.5 px-2 text-right font-bold ${{pctClass(r.return_pct)}}">${{fmtPct(r.return_pct)}} (${{r.r_multiple >= 0 ? "+" : ""}}${{r.r_multiple}}R)</td>
+          <td class="py-1.5 pl-2 text-center">${{statusBadge(r.status)}}</td>
+        </tr>
+      `).join("");
+    }}
+
+    function openDetail(code) {{
+      const item = (DATA.signals || []).find(s => s.code === code);
+      if (!item) return;
+      state.selectedCode = code;
+      const sc = item[state.horizon] || item.short || item.mid;
+
+      document.getElementById("md-code").textContent = item.code;
+      document.getElementById("md-name").textContent = item.name;
+      document.getElementById("md-star").textContent = item.is_watchlist ? "★お気に入り" : "";
+      document.getElementById("md-sub").textContent =
+        `${{item.market}} ｜ ${{item.sector_name}} ｜ テーマ: ${{(item.themes || []).join("・") || "—"}} ｜ 基準日 ${{item.as_of_date}}`;
+
+      const adjRank = sc.adjusted_rank || sc.base_rank;
+      const rkCls = RANK_STYLE[adjRank] || RANK_STYLE.C;
+      document.getElementById("md-score-banner").innerHTML = `
+        <div class="p-2.5 rounded-lg border ${{rkCls}}">
+          <div class="text-[var(--muted-foreground)]">実践ランク / 総合スコア</div>
+          <div class="text-base font-extrabold tabular-nums">[${{adjRank}}] ${{sc.adjusted_score.toFixed(1)}}点</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+          <div class="text-[var(--muted-foreground)]">純粋基本 / オプション補正</div>
+          <div class="text-sm font-bold tabular-nums">${{sc.base_score.toFixed(1)}}点 [${{sc.base_rank}}] (${{sc.option_bonus >= 0 ? "+" : ""}}${{sc.option_bonus.toFixed(1)}}pt)</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+          <div class="text-[var(--muted-foreground)]">スタイル / RR比</div>
+          <div class="text-sm font-bold">${{sc.style_label}} (1:${{sc.risk_reward_ratio.toFixed(2)}})</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+          <div class="text-[var(--muted-foreground)]">TP利確 / SL損切</div>
+          <div class="text-xs font-bold tabular-nums">
+            <span class="text-[var(--success)]">${{fmtPrice(sc.tp_price, item.currency)}}</span> /
+            <span class="text-[var(--error)]">${{fmtPrice(sc.sl_price, item.currency)}}</span>
+          </div>
+        </div>
+      `;
+
+      const p = sc.details.pillars || {{}};
+      const rows = [
+        ["① ダウ理論・節目構造", p.dow, p.dow_max],
+        ["② 移動平均線構造", p.ma, p.ma_max],
+        ["③ BB・ボラ適性", p.bb, p.bb_max],
+        ["④ 酒田五法・ローソク足", p.candlestick, p.candlestick_max],
+        ["⑤ 出来高・売買代金需給", p.volume, p.volume_max],
+      ];
+      document.getElementById("md-pillars").innerHTML = rows.map(([label, val, maxv]) => {{
+        const pct = maxv > 0 ? Math.min(100, (val / maxv) * 100) : 0;
+        return `
+          <div class="space-y-0.5 tabular-nums">
+            <div class="flex justify-between">
+              <span>${{label}}</span>
+              <strong>${{Number(val).toFixed(1)}} / ${{Number(maxv).toFixed(0)}}</strong>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+              <div class="h-full bg-[var(--primary)]" style="width: ${{pct}}%"></div>
+            </div>
+          </div>
+        `;
+      }}).join("");
+
+      const met = sc.details.metrics || {{}};
+      const pens = (sc.details.penalties || []).join("・");
+      const rrNote = sc.details.rr_guardrail_note ? ` ／ ガードレール: ${{sc.details.rr_guardrail_note}}` : "";
+      document.getElementById("md-notes").innerHTML = `
+        <div>RSI14: <strong>${{met.rsi14}}</strong> ｜ 25MA乖離: <strong>${{met.dev_ma25_pct}}%</strong> ｜ 出来高比: <strong>${{met.vol_ratio_20}}x</strong> ｜ 5日代金: <strong>${{met.avg_turnover_5d_oku}}億円</strong></div>
+        <div>TP根拠: ${{sc.tp_reason}} ／ SL根拠: ${{sc.sl_reason}}${{rrNote}}</div>
+        ${{pens ? `<div class="text-[var(--error)] font-semibold mt-0.5">減点: ${{pens}}</div>` : ""}}
+      `;
+
+      const rk = sc.rakuten_order || {{}};
+      document.getElementById("md-order-type").textContent = sc.rakuten_order_type;
+      document.getElementById("md-order-body").innerHTML = `
+        <div class="flex justify-between gap-2 border-b border-[var(--border)] pb-1">
+          <span class="text-[var(--muted-foreground)]">新規買い条件</span>
+          <strong class="text-right">${{rk.entry_action || "—"}}</strong>
+        </div>
+        <div class="flex justify-between gap-2 border-b border-[var(--border)] pb-1">
+          <span class="text-[var(--muted-foreground)]">見送り上限(GU時)</span>
+          <span class="text-right font-semibold text-[var(--warning)]">${{rk.gap_skip_limit || "—"}}</span>
+        </div>
+        <div class="flex justify-between gap-2 border-b border-[var(--border)] pb-1">
+          <span class="text-[var(--muted-foreground)]">決済利確 (TP)</span>
+          <strong class="text-right text-[var(--success)]">${{rk.settlement_tp || "—"}}</strong>
+        </div>
+        <div class="flex justify-between gap-2 border-b border-[var(--border)] pb-1">
+          <span class="text-[var(--muted-foreground)]">決済損切 (SL)</span>
+          <strong class="text-right text-[var(--error)]">${{rk.settlement_sl || "—"}}</strong>
+        </div>
+        ${{rk.trailing_start && rk.trailing_start !== "—" ? `
+        <div class="flex justify-between gap-2 border-b border-[var(--border)] pb-1">
+          <span class="text-[var(--muted-foreground)]">トレイル設定</span>
+          <span class="text-right font-semibold">${{rk.trailing_start}} / ${{rk.trailing_width}}</span>
+        </div>` : ""}}
+        <div class="text-xs text-[var(--muted-foreground)] pt-1">
+          <span class="inline-block px-1.5 py-0.5 rounded bg-[var(--secondary)] font-medium mr-1">${{rk.liquidity_badge || ""}}</span>
+          ${{rk.guide || ""}}
+        </div>
+      `;
+
+      const modal = document.getElementById("detail-modal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      requestAnimationFrame(() => drawStockChart(item, sc));
+    }}
+
+    function drawStockChart(item, sc) {{
+      const canvas = document.getElementById("stock-chart");
+      if (!canvas || !item || !item.bars || !item.bars.length) return;
+
+      const styles = getComputedStyle(document.documentElement);
+      const colFg = styles.getPropertyValue("--foreground").trim() || "#0f172a";
+      const colMuted = styles.getPropertyValue("--muted-foreground").trim() || "#64748b";
+      const colBorder = styles.getPropertyValue("--border").trim() || "#cbd5e1";
+      const colSuccess = styles.getPropertyValue("--success").trim() || "#16a34a";
+      const colError = styles.getPropertyValue("--error").trim() || "#dc2626";
+      const colPrimary = styles.getPropertyValue("--primary").trim() || "#2563eb";
+      const colWarn = styles.getPropertyValue("--warning").trim() || "#d97706";
+
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const W = Math.max(300, Math.floor(rect.width));
+      const H = 240;
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, W, H);
+
+      const bars = item.bars;
+      const padL = 8, padR = 54, padT = 12, padB = 22;
+      const chartH = Math.floor((H - padT - padB) * 0.78);
+      const volTop = padT + chartH + 8;
+      const volH = H - padB - volTop;
+      const plotW = W - padL - padR;
+
+      let pMin = Infinity, pMax = -Infinity, vMax = 1;
+      for (const b of bars) {{
+        if (b.l !== null) pMin = Math.min(pMin, b.l);
+        if (b.h !== null) pMax = Math.max(pMax, b.h);
+        if (b.bbu !== null) pMax = Math.max(pMax, b.bbu);
+        if (b.bbl !== null) pMin = Math.min(pMin, b.bbl);
+        if (b.v !== null) vMax = Math.max(vMax, b.v);
+      }}
+      pMin = Math.min(pMin, sc.sl_price);
+      pMax = Math.max(pMax, sc.tp_price);
+      const span = Math.max(pMax - pMin, 1e-4);
+      pMin -= span * 0.06;
+      pMax += span * 0.06;
+
+      const yOf = p => padT + (1 - (p - pMin) / (pMax - pMin)) * chartH;
+      const stepX = plotW / bars.length;
+      const candleW = Math.max(3, Math.floor(stepX * 0.62));
+
+      // Grid lines
+      ctx.strokeStyle = colBorder;
+      ctx.lineWidth = 0.7;
+      ctx.font = "11px sans-serif";
+      ctx.fillStyle = colMuted;
+      for (let g = 0; g <= 3; g++) {{
+        const pv = pMin + (pMax - pMin) * (g / 3);
+        const yy = yOf(pv);
+        ctx.beginPath();
+        ctx.moveTo(padL, yy);
+        ctx.lineTo(W - padR, yy);
+        ctx.stroke();
+        ctx.fillText(pv.toFixed(item.currency === "USD" ? 1 : 0), W - padR + 4, yy + 3);
+      }}
+
+      // BB Fill / Lines & MAs
+      const drawLine = (key, color, dash = []) => {{
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        let started = false;
+        bars.forEach((b, i) => {{
+          const val = b[key];
+          if (val === null || val === undefined) return;
+          const x = padL + i * stepX + stepX / 2;
+          const y = yOf(val);
+          if (!started) {{ ctx.moveTo(x, y); started = true; }}
+          else ctx.lineTo(x, y);
+        }});
+        ctx.stroke();
+        ctx.restore();
+      }};
+      drawLine("bbu", colMuted, [2, 2]);
+      drawLine("bbl", colMuted, [2, 2]);
+      drawLine("ma75", "#9333ea");
+      drawLine("ma25", colWarn);
+      drawLine("ma5", colPrimary);
+
+      // Candles & Volume
+      bars.forEach((b, i) => {{
+        const cx = padL + i * stepX + stepX / 2;
+        const isUp = b.c >= b.o;
+        const col = isUp ? colSuccess : colError;
+
+        // Volume bar
+        const vh = (b.v / vMax) * volH;
+        ctx.fillStyle = isUp ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.35)";
+        ctx.fillRect(cx - candleW / 2, volTop + volH - vh, candleW, vh);
+
+        // Wick
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cx, yOf(b.h));
+        ctx.lineTo(cx, yOf(b.l));
+        ctx.stroke();
+
+        // Body
+        const yO = yOf(b.o);
+        const yC = yOf(b.c);
+        const top = Math.min(yO, yC);
+        const bh = Math.max(1.5, Math.abs(yC - yO));
+        ctx.fillStyle = col;
+        ctx.fillRect(cx - candleW / 2, top, candleW, bh);
+      }});
+
+      // TP & SL Horizontal Dashed Lines
+      const drawHLine = (price, color, label) => {{
+        const y = yOf(price);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(W - padR, y);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.font = "bold 11px sans-serif";
+        ctx.fillText(label, W - padR + 4, Math.max(12, Math.min(H - 28, y + 3)));
+        ctx.restore();
+      }};
+      drawHLine(sc.tp_price, colSuccess, "TP " + sc.tp_price);
+      drawHLine(sc.sl_price, colError, "SL " + sc.sl_price);
+
+      // X-axis first/mid/last date labels
+      ctx.fillStyle = colMuted;
+      ctx.font = "11px sans-serif";
+      const idxs = [0, Math.floor(bars.length / 2), bars.length - 1];
+      idxs.forEach(idx => {{
+        const dt = bars[idx].d.slice(5);
+        const x = Math.min(W - padR - 32, Math.max(padL, padL + idx * stepX));
+        ctx.fillText(dt, x, H - 5);
+      }});
+    }}
+
+    // Event bindings
+    document.querySelectorAll(".tab-btn").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        state.tab = btn.dataset.tab;
+        renderTabs();
+      }});
+    }});
+
+    document.getElementById("hz-short").addEventListener("click", () => {{ state.horizon = "short"; renderSignalsTab(); }});
+    document.getElementById("hz-mid").addEventListener("click", () => {{ state.horizon = "mid"; renderSignalsTab(); }});
+    document.getElementById("vhz-short").addEventListener("click", () => {{ state.verifHorizon = "short"; renderVerificationTab(); }});
+    document.getElementById("vhz-mid").addEventListener("click", () => {{ state.verifHorizon = "mid"; renderVerificationTab(); }});
+
+    document.getElementById("sort-adjusted").addEventListener("change", e => {{
+      state.sortAdjusted = e.target.checked;
+      renderSignalsTab();
+    }});
+    document.querySelectorAll(".f-pill").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        state.filter = btn.dataset.filter;
+        renderSignalsTab();
+      }});
+    }});
+    document.getElementById("search-input").addEventListener("input", e => {{
+      state.search = e.target.value;
+      renderSignalsTab();
+    }});
+    document.getElementById("clear-theme-btn").addEventListener("click", () => {{
+      state.themeFilter = "";
+      renderSignalsTab();
+    }});
+    document.getElementById("md-close").addEventListener("click", () => {{
+      document.getElementById("detail-modal").classList.add("hidden");
+      document.getElementById("detail-modal").classList.remove("flex");
+      state.selectedCode = null;
+    }});
+    document.getElementById("detail-modal").addEventListener("click", e => {{
+      if (e.target.id === "detail-modal") {{
+        document.getElementById("md-close").click();
+      }}
+    }});
+
+    window.addEventListener("themechange", () => {{
+      if (state.selectedCode) {{
+        const item = (DATA.signals || []).find(s => s.code === state.selectedCode);
+        if (item) drawStockChart(item, item[state.horizon] || item.short || item.mid);
+      }}
+    }});
+
+    // Initial render
+    renderHeader();
+    renderTabs();
+    renderSignalsTab();
+    renderThemesTab();
+    renderVerificationTab();
+  </script>
+</body>
+</html>
+"""
+    return html

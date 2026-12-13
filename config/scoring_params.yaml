@@ -1,0 +1,134 @@
+# ==============================================================================
+# 日本株「テクニカル定量スコアリング＆精度検証」システム パラメータ設定
+# すべての配点・閾値・ATR係数・検証ルールをここで一括管理（チューニング可能）
+# ==============================================================================
+
+version: "1.1.0"
+
+# 1. 流動性・ユニバースフィルタ
+liquidity:
+  min_avg_turnover_5d_jpy: 100000000    # 最低5日平均売買代金: 1億円 (足切り未満は警告・スコア除外可)
+  thin_liquidity_jpy: 500000000         # 5億円未満は板薄としてアイスバーグ/スナイパー推奨バッジ付与
+  min_history_bars: 90                  # 最低必要日足本数 (MA75 + ウォームアップ)
+
+# 2. テクニカル指標基本設定
+indicators:
+  ma_windows: [5, 25, 75, 200]
+  slope_lookback: 5
+  bb_window: 20
+  bb_std: 2.0
+  bb_squeeze_lookback: 60
+  atr_window: 14
+  rsi_window: 14
+  volume_window: 20
+
+# 3. ダウ理論（厳格因果ピボット検出: 右側確認ラグを強制し未来データ混入を完全排除）
+dow_theory:
+  short:
+    left_bars: 4
+    right_bars: 2
+    min_swing_atr: 0.9
+  mid:
+    left_bars: 8
+    right_bars: 4
+    min_swing_atr: 1.6
+
+# 4. ランク基準 & リスクリワード(RR)ガードレール & 逆風キャップ
+ranks:
+  S_min_score: 78.0
+  A_min_score: 66.0
+  B_min_score: 52.0
+  rr_guardrails:
+    S_min_rr: 1.5     # RR 1.5未満はSランクにせずA以下へキャップ
+    A_min_rr: 1.2     # RR 1.2未満はAランクにせずB以下へキャップ
+  headwind_caps:
+    enabled: true
+    s_min_regime_bonus: 0.0             # 地合い逆風(<0)時は実践Sランク昇格禁止(最大A)
+    s_min_sector_bonus: 0.0             # セクター資金流逆風(<0)時は実践Sランク昇格禁止(最大A)
+    breakout_caution_regime: -2.0       # 地合い -2pt以下での高値ブレイク型は最大Bへ制限(ダマシ回避)
+    severe_caution_regime: -4.0         # 地合い -4pt以下(警戒)ではブレイク型はC(見送り)、他も強テーマ外は最大B
+    dip_strong_theme_exempt: 3.0        # 旬テーマ追い風(+3pt以上)の押し目/転換は地合い警戒でもA許容
+
+# 5. スタイル分類閾値 (スコアとは完全独立)
+style_classifier:
+  breakout_near_high_atr: 0.25          # 直近高値/SH1ブレイクまたは0.25ATR以内の上抜け圏
+  breakout_bb_z_min: 1.35               # BB +1.35σ以上への拡張開始
+  dip_dev_ma25_max_pct: 4.0             # 25日線乖離率が +4.0% 以下
+  dip_dev_ma25_min_pct: -12.0           # 暴落しすぎ (-12%超乖離) は押し目ではなく逆張り転換扱い
+  reversal_below_ma75_tol: 1.02         # 75日線下または逆配列からの回復初動
+
+# 6. 短期・中期 スコア配点（純粋テクニカル 100点満点）
+#    「安値狙いだから加点」「高値だから減点」を行わず、各局面の完成度をフラット評価
+scoring:
+  short:
+    weights:
+      dow_structure: 22.0
+      ma_structure: 22.0
+      bb_volatility: 20.0
+      candlestick: 16.0
+      volume_flow: 20.0
+    overheat_dev_ma25_pct: 9.5          # +9.5%超の過度な乖離は短期飛び乗り減点
+    falling_knife_penalty: 12.0         # 大陰線安値引けペナルティ
+    shooting_star_penalty: 7.0          # 長上ヒゲ陰線ペナルティ
+
+  mid:
+    weights:
+      dow_structure: 28.0
+      ma_structure: 26.0
+      bb_volatility: 16.0
+      candlestick: 10.0                 # 合成5日足（疑似週足）ベース
+      volume_flow: 20.0                 # 20日Up/Down出来高比率・相対RS重視
+    overheat_dev_ma25_pct: 13.0
+    falling_knife_penalty: 10.0
+    shooting_star_penalty: 5.0
+
+# 7. セクター資金流入・地合いオプション補正（基本点と分離して別枠加算）
+option_bonus:
+  sector_max_bonus: 10.0
+  sector_min_bonus: -5.0
+  regime_max_bonus: 5.0
+  regime_min_bonus: -5.0
+  emerging_theme_delta_5d: 12.0         # 5日間で資金流入スコア +12pt以上上昇
+  emerging_turnover_ratio: 1.15         # 5日平均売買代金 / 25日平均売買代金 >= 1.15
+  emerging_min_flow_score: 58.0
+
+# 8. 利確(TP)・損切り(SL)・リスクリワード(RR) 算出パラメータ
+risk_management:
+  short:
+    sl_buffer_atr: 0.35
+    sl_min_atr: 1.35
+    sl_max_atr: 2.50
+    sl_max_pct: 0.08                    # 最大損切り幅 -8%
+    tp_res_buffer_atr: 0.20
+    tp_default_atr: 2.70                # レジスタンスがない/ブレイクアウト時
+    tp_min_atr: 1.70
+    trailing_start_atr: 1.50
+    trailing_width_atr: 1.25
+  mid:
+    sl_buffer_atr: 0.40
+    sl_min_atr: 1.80
+    sl_max_atr: 3.50
+    sl_max_pct: 0.12                    # 最大損切り幅 -12%
+    tp_res_buffer_atr: 0.25
+    tp_default_atr: 4.50
+    tp_min_atr: 2.60
+    trailing_start_atr: 2.20
+    trailing_width_atr: 1.80
+
+# 9. フォワード答え合わせ ＆ バックテスト検証ルール（ルックアヘッド防止）
+evaluation:
+  short:
+    max_holding_bars: 10                # 短期: 10営業日以内に決着しない場合は期限日終値決済
+    cooldown_bars: 5                    # 同一銘柄の連続重複シグナル抑制 (バックテスト独立性確保)
+    breakeven_trigger_pct: 0.0          # 短期は通常SLで運用
+    breakeven_lock_pct: 0.2
+  mid:
+    max_holding_bars: 30                # 中期: 30営業日
+    cooldown_bars: 10
+    breakeven_trigger_pct: 4.5          # 含み益+4.5%到達翌営業日以降、逆指値を建値+0.2%へ引き上げ
+    breakeven_lock_pct: 0.2
+  entry_mode: "next_open"               # 判定日の翌日始値でエントリー想定
+  gap_skip_tp_fraction: 0.40            # 翌日始値が既にTP幅の40%以上ギャップアップしていたら見送り(SKIPPED_GAP)
+  gap_down_sl_skip: true                # 翌日始値が既にSLを割れて寄った場合も見送り(SKIPPED_GAP)
+  same_bar_conflict: "LOSS_SL"          # 同日にTPとSL両方接触時は保守的に損切り優先
+  backtest_min_score_to_log: 0.0        # 全ランク(S/A/B/C)を記録して相対比較を可能にする

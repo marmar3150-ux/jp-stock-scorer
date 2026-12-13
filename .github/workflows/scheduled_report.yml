@@ -1,0 +1,122 @@
+name: Scheduled JP Stock Scoring & Mobile Dashboard
+
+on:
+  schedule:
+    # 平日 JST 07:30 (UTC 22:30 前日) - 米国引け後・寄り前ブリーフィング
+    - cron: "30 22 * * 0-4"
+    # 平日 JST 12:05 (UTC 03:05) - 前場折り返し速報
+    - cron: "5 3 * * 1-5"
+    # 平日 JST 16:10 (UTC 07:10) - 大引け確定・答え合わせ＆DB記録
+    - cron: "10 7 * * 1-5"
+    # 平日 JST 20:00 (UTC 11:00) - 夜間PTS・国策/機関声明イベント速報スキャン
+    - cron: "0 11 * * 1-5"
+  push:
+    branches:
+      - main
+    paths:
+      - "config/**"
+      - "src/**"
+      - "run_*.py"
+      - "pyproject.toml"
+      - ".github/workflows/scheduled_report.yml"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (auto, intraday, eod, or event_flash)"
+        required: false
+        default: "auto"
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  analyze-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "pyproject.toml"
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run unit tests
+        run: pytest -q tests/
+
+      - name: Restore SQLite database cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/stock_system.db
+            data/raw_cache
+          key: stock-db-${{ hashFiles('config/scoring_params.yaml') }}-${{ github.run_id }}
+          restore-keys: |
+            stock-db-${{ hashFiles('config/scoring_params.yaml') }}-
+            stock-db-
+
+      - name: Bootstrap backtest history if DB is empty or config changed
+        run: |
+          mkdir -p data outputs
+          NEED_BT=$(python - <<'PY'
+          import hashlib, pathlib, sqlite3
+          db = pathlib.Path("data/stock_system.db")
+          h = hashlib.sha256(pathlib.Path("config/scoring_params.yaml").read_text(encoding="utf-8").encode("utf-8")).hexdigest()[:16]
+          if not db.exists():
+              print("1")
+          else:
+              try:
+                  con = sqlite3.connect(db)
+                  cnt = con.execute("SELECT COUNT(*) FROM signal_logs WHERE is_backtest = 1 AND config_hash = ?", (h,)).fetchone()[0]
+                  print("0" if cnt > 0 else "1")
+              except Exception:
+                  print("1")
+          PY
+          )
+          if [ "$NEED_BT" = "1" ]; then
+            python run_backtest.py --refresh
+          fi
+
+      - name: Run daily analysis or evening PTS event flash
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+        run: |
+          HOUR_JST=$(TZ=Asia/Tokyo date +%-H)
+          EVENT_NAME="${{ github.event_name }}"
+          INPUT_MODE="${{ github.event.inputs.mode || 'auto' }}"
+          if [ "$INPUT_MODE" = "event_flash" ] || ( [ "$EVENT_NAME" = "schedule" ] && [ "$INPUT_MODE" = "auto" ] && [ "$HOUR_JST" -ge 19 ] ); then
+            python run_event_flash.py --days-back 3
+            python run_daily.py --refresh --mode eod --no-notify
+          else
+            python run_daily.py --refresh --mode "$INPUT_MODE"
+          fi
+
+      - name: Prepare static site for GitHub Pages (Mobile Dashboard)
+        run: |
+          mkdir -p _site
+          cp outputs/latest_dashboard.html _site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

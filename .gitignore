@@ -1,0 +1,26 @@
+# Data & SQLite
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated Reports
+outputs/
+*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

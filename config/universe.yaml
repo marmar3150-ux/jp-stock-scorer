@@ -1,0 +1,251 @@
+# ==============================================================================
+# 監視銘柄・主要テーマ代表銘柄・東証17業種ETF・マクロ指標 ユニバース定義
+# ==============================================================================
+
+stocks:
+  # ----------------------------------------------------------------------------
+  # 1. ユーザー監視銘柄 (45銘柄: iSPEED お気に入り01〜03 + 検索欄)
+  # ----------------------------------------------------------------------------
+  # --- Page 01 ---
+  - { code: "6191.T", name: "エアトリ", asset_type: "JP_EQUITY", market: "東P", sector_name: "サービス", is_watchlist: true }
+  - { code: "9603.T", name: "エイチ・アイ・エス", asset_type: "JP_EQUITY", market: "東P", sector_name: "サービス", is_watchlist: true }
+  - { code: "9201.T", name: "日本航空", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流", is_watchlist: true }
+  - { code: "6920.T", name: "レーザーテック", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密", is_watchlist: true }
+  - { code: "285A.T", name: "キオクシアHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密", is_watchlist: true }
+  - { code: "7011.T", name: "三菱重工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械", is_watchlist: true }
+  - { code: "7012.T", name: "川崎重工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機", is_watchlist: true }
+  - { code: "7013.T", name: "IHI", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械", is_watchlist: true }
+  - { code: "5803.T", name: "フジクラ", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "5801.T", name: "古河電工", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "5802.T", name: "住友電工", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機", is_watchlist: true }
+  - { code: "5016.T", name: "JX金属", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "6613.T", name: "QDレーザ", asset_type: "JP_EQUITY", market: "東G", sector_name: "電機・精密", is_watchlist: true }
+  - { code: "8035.T", name: "東京エレクトロン", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密", is_watchlist: true }
+  - { code: "4498.T", name: "サイバートラスト", asset_type: "JP_EQUITY", market: "東G", sector_name: "情報通信", is_watchlist: true }
+
+  # --- Page 02 ---
+  - { code: "1357.T", name: "NF日経ダブインバ", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "ETF", is_watchlist: true }
+  - { code: "1358.T", name: "上場日経2倍", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "ETF", is_watchlist: true }
+  - { code: "1568.T", name: "TOPIXブル2倍", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "ETF", is_watchlist: true }
+  - { code: "1678.T", name: "NFインド株", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "海外ETF", is_watchlist: true }
+  - { code: "1615.T", name: "NF銀行業", asset_type: "SECTOR_ETF", market: "東P", sector_name: "銀行", is_watchlist: true }
+  - { code: "8306.T", name: "三菱UFJ", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行", is_watchlist: true }
+  - { code: "9697.T", name: "カプコン", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信", is_watchlist: true }
+  - { code: "7974.T", name: "任天堂", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信", is_watchlist: true }
+  - { code: "4661.T", name: "オリエンタルランド", asset_type: "JP_EQUITY", market: "東P", sector_name: "サービス", is_watchlist: true }
+  - { code: "9433.T", name: "KDDI", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信", is_watchlist: true }
+  - { code: "3038.T", name: "神戸物産", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売", is_watchlist: true }
+  - { code: "9101.T", name: "日本郵船", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流", is_watchlist: true }
+  - { code: "9104.T", name: "商船三井", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流", is_watchlist: true }
+  - { code: "3563.T", name: "FOOD & LIFE", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売", is_watchlist: true }
+
+  # --- Page 03 ---
+  - { code: "2036.T", name: "NN金ダブル・ブル", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "商品ETN", is_watchlist: true }
+  - { code: "424A.T", name: "GXゴールドH", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "商品ETF", is_watchlist: true }
+  - { code: "5713.T", name: "住友金属鉱山", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "1542.T", name: "純銀上場信託", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "商品ETF", is_watchlist: true }
+  - { code: "1674.T", name: "WT白金上場投信", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "商品ETF", is_watchlist: true }
+  - { code: "2038.T", name: "NN原油ダブル・ブル", asset_type: "JP_ETF_ETN", market: "東P", sector_name: "商品ETN", is_watchlist: true }
+  - { code: "4107.T", name: "伊勢化学工業", asset_type: "JP_EQUITY", market: "東S", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "7203.T", name: "トヨタ自動車", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機", is_watchlist: true }
+  - { code: "9722.T", name: "藤田観光", asset_type: "JP_EQUITY", market: "東P", sector_name: "サービス", is_watchlist: true }
+  - { code: "5706.T", name: "三井金属", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学", is_watchlist: true }
+  - { code: "SPCX", name: "スペースX", asset_type: "US_EQUITY", market: "米国", sector_name: "宇宙・衛星", is_watchlist: true, currency: "USD" }
+  - { code: "3350.T", name: "メタプラネット", asset_type: "JP_EQUITY", market: "東S", sector_name: "金融・Web3", is_watchlist: true }
+  - { code: "278A.T", name: "Terra Drone", asset_type: "JP_EQUITY", market: "東G", sector_name: "ドローン・航空", is_watchlist: true }
+  - { code: "218A.T", name: "Liberaware", asset_type: "JP_EQUITY", market: "東G", sector_name: "ドローン・ロボ", is_watchlist: true }
+  - { code: "ANT", name: "アンソロピック", asset_type: "US_EQUITY", market: "米国", sector_name: "生成AI", is_watchlist: true, currency: "USD" }
+
+  # --- Search bar ---
+  - { code: "4395.T", name: "アクリート", asset_type: "JP_EQUITY", market: "東G", sector_name: "情報通信", is_watchlist: true }
+
+  # ----------------------------------------------------------------------------
+  # 2. マクロ指標・内外ベンチマーク (11銘柄)
+  # ----------------------------------------------------------------------------
+  - { code: "^N225", name: "日経平均株価", asset_type: "MACRO_INDEX", market: "INDEX", sector_name: "指数" }
+  - { code: "1306.T", name: "TOPIX連動ETF", asset_type: "MACRO_INDEX", market: "東P", sector_name: "指数" }
+  - { code: "2516.T", name: "東証グロース250 ETF", asset_type: "MACRO_INDEX", market: "東P", sector_name: "指数" }
+  - { code: "1489.T", name: "日経高配当50 ETF", asset_type: "MACRO_INDEX", market: "東P", sector_name: "指数" }
+  - { code: "^DJI", name: "NYダウ", asset_type: "MACRO_INDEX", market: "米国", sector_name: "米国指数", currency: "USD" }
+  - { code: "^IXIC", name: "NASDAQ総合", asset_type: "MACRO_INDEX", market: "米国", sector_name: "米国指数", currency: "USD" }
+  - { code: "^SOX", name: "SOX半導体指数", asset_type: "MACRO_INDEX", market: "米国", sector_name: "米国指数", currency: "USD" }
+  - { code: "^VIX", name: "VIX恐怖指数", asset_type: "MACRO_INDEX", market: "米国", sector_name: "ボラティリティ", currency: "USD" }
+  - { code: "^TNX", name: "米10年債利回り", asset_type: "MACRO_INDEX", market: "米国", sector_name: "金利", currency: "USD" }
+  - { code: "JPY=X", name: "ドル円 (USD/JPY)", asset_type: "MACRO_INDEX", market: "FX", sector_name: "為替" }
+  - { code: "NKD=F", name: "CME日経平均先物", asset_type: "MACRO_INDEX", market: "先物", sector_name: "先物", currency: "USD" }
+
+  # ----------------------------------------------------------------------------
+  # 3. 東証17業種ETF + 半導体ETF (18銘柄; 1615.TはWatchlist欄と兼用)
+  # ----------------------------------------------------------------------------
+  - { code: "1617.T", name: "食品 (17業種)", asset_type: "SECTOR_ETF", market: "東P", sector_name: "食品" }
+  - { code: "1618.T", name: "エネルギー資源", asset_type: "SECTOR_ETF", market: "東P", sector_name: "エネルギー資源" }
+  - { code: "1619.T", name: "建設・資材", asset_type: "SECTOR_ETF", market: "東P", sector_name: "建設・資材" }
+  - { code: "1620.T", name: "素材・化学", asset_type: "SECTOR_ETF", market: "東P", sector_name: "素材・化学" }
+  - { code: "1621.T", name: "医薬品", asset_type: "SECTOR_ETF", market: "東P", sector_name: "医薬品" }
+  - { code: "1622.T", name: "自動車・輸送機", asset_type: "SECTOR_ETF", market: "東P", sector_name: "自動車・輸送機" }
+  - { code: "1623.T", name: "鉄鋼・非鉄", asset_type: "SECTOR_ETF", market: "東P", sector_name: "鉄鋼・非鉄" }
+  - { code: "1624.T", name: "機械", asset_type: "SECTOR_ETF", market: "東P", sector_name: "機械" }
+  - { code: "1625.T", name: "電機・精密", asset_type: "SECTOR_ETF", market: "東P", sector_name: "電機・精密" }
+  - { code: "1626.T", name: "情報通信・サービス他", asset_type: "SECTOR_ETF", market: "東P", sector_name: "情報通信" }
+  - { code: "1627.T", name: "電力・ガス", asset_type: "SECTOR_ETF", market: "東P", sector_name: "電力・ガス" }
+  - { code: "1628.T", name: "運輸・物流", asset_type: "SECTOR_ETF", market: "東P", sector_name: "運輸・物流" }
+  - { code: "1629.T", name: "商社・卸売", asset_type: "SECTOR_ETF", market: "東P", sector_name: "商社・卸売" }
+  - { code: "1630.T", name: "小売", asset_type: "SECTOR_ETF", market: "東P", sector_name: "小売" }
+  - { code: "1631.T", name: "銀行 (17業種)", asset_type: "SECTOR_ETF", market: "東P", sector_name: "銀行" }
+  - { code: "1632.T", name: "金融(除く銀行)", asset_type: "SECTOR_ETF", market: "東P", sector_name: "金融" }
+  - { code: "1633.T", name: "不動産", asset_type: "SECTOR_ETF", market: "東P", sector_name: "不動産" }
+  - { code: "2644.T", name: "GX半導体日本株ETF", asset_type: "SECTOR_ETF", market: "東P", sector_name: "半導体ETF" }
+
+  # ----------------------------------------------------------------------------
+  # 4. 各業種・主要22テーマ代表銘柄 (流動性の高い主力日本株)
+  # ----------------------------------------------------------------------------
+  # 半導体
+  - { code: "6857.T", name: "アドバンテスト", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6146.T", name: "ディスコ", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "7735.T", name: "SCREEN HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "4063.T", name: "信越化学工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+  - { code: "6526.T", name: "ソシオネクスト", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6723.T", name: "ルネサス", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6963.T", name: "ローム", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "7741.T", name: "HOYA", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "4004.T", name: "レゾナックHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+
+  # AI・ハイパースケーラー・通信・電機主力
+  - { code: "9984.T", name: "ソフトバンクG", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "3778.T", name: "さくらインターネット", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "6702.T", name: "富士通", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6701.T", name: "NEC", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "9432.T", name: "NTT", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "9983.T", name: "ファーストリテイリング", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "6501.T", name: "日立製作所", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6503.T", name: "三菱電機", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6504.T", name: "富士電機", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+
+  # 電線・データセンター設備・電力・ペロブスカイト
+  - { code: "5805.T", name: "SWCC", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+  - { code: "1944.T", name: "きんでん", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1942.T", name: "関電工", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1951.T", name: "エクシオG", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "9501.T", name: "東京電力HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "電力・ガス" }
+  - { code: "9503.T", name: "関西電力", asset_type: "JP_EQUITY", market: "東P", sector_name: "電力・ガス" }
+  - { code: "9509.T", name: "北海道電力", asset_type: "JP_EQUITY", market: "東P", sector_name: "電力・ガス" }
+  - { code: "9502.T", name: "中部電力", asset_type: "JP_EQUITY", market: "東P", sector_name: "電力・ガス" }
+  - { code: "9506.T", name: "東北電力", asset_type: "JP_EQUITY", market: "東P", sector_name: "電力・ガス" }
+  - { code: "4204.T", name: "積水化学工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+  - { code: "6407.T", name: "CKD", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+
+  # 防衛・造船・宇宙・ドローン
+  - { code: "7014.T", name: "名村造船所", asset_type: "JP_EQUITY", market: "東S", sector_name: "自動車・輸送機" }
+  - { code: "7003.T", name: "三井E&S", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "6208.T", name: "石川製作所", asset_type: "JP_EQUITY", market: "東S", sector_name: "機械" }
+  - { code: "7721.T", name: "東京計器", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "9348.T", name: "ispace", asset_type: "JP_EQUITY", market: "東G", sector_name: "サービス" }
+  - { code: "9412.T", name: "スカパーJSAT", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "186A.T", name: "アストロスケール", asset_type: "JP_EQUITY", market: "東G", sector_name: "機械" }
+
+  # 銀行・金融
+  - { code: "8316.T", name: "三井住友FG", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "8411.T", name: "みずほFG", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "8308.T", name: "りそなHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "8331.T", name: "千葉銀行", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "8354.T", name: "ふくおかFG", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "7186.T", name: "コンコルディアFG", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "8766.T", name: "東京海上HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8725.T", name: "MS&AD", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8750.T", name: "第一生命HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8604.T", name: "野村HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8473.T", name: "SBI HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8591.T", name: "オリックス", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+
+  # 総合商社・海運・物流
+  - { code: "8058.T", name: "三菱商事", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "8031.T", name: "三井物産", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "8001.T", name: "伊藤忠商事", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "8053.T", name: "住友商事", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "8002.T", name: "丸紅", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "9107.T", name: "川崎汽船", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+  - { code: "9064.T", name: "ヤマトHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+  - { code: "9147.T", name: "NIPPON EXPRESS", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+
+  # 旅行・インバウンド・小売・外食
+  - { code: "9202.T", name: "ANA HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+  - { code: "9022.T", name: "JR東海", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+  - { code: "9020.T", name: "JR東日本", asset_type: "JP_EQUITY", market: "東P", sector_name: "運輸・物流" }
+  - { code: "3099.T", name: "三越伊勢丹HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "8233.T", name: "高島屋", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "7532.T", name: "パンパシHD(ドンキ)", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "7453.T", name: "良品計画", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "3088.T", name: "マツキヨココカラ", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "2760.T", name: "東京エレクトロンデバイス", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "7581.T", name: "サイゼリヤ", asset_type: "JP_EQUITY", market: "東P", sector_name: "小売" }
+  - { code: "2802.T", name: "味の素", asset_type: "JP_EQUITY", market: "東P", sector_name: "食品" }
+
+  # 医薬品・ヘルスケア
+  - { code: "4502.T", name: "武田薬品工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "医薬品" }
+  - { code: "4568.T", name: "第一三共", asset_type: "JP_EQUITY", market: "東P", sector_name: "医薬品" }
+  - { code: "4519.T", name: "中外製薬", asset_type: "JP_EQUITY", market: "東P", sector_name: "医薬品" }
+  - { code: "4543.T", name: "テルモ", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "7733.T", name: "オリンパス", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "4578.T", name: "大塚HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "医薬品" }
+
+  # ゲーム・IP・セキュリティ・DX/SaaS
+  - { code: "6758.T", name: "ソニーG", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "7832.T", name: "バンダイナムコHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "9684.T", name: "スクウェア・エニックス", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "8136.T", name: "サンリオ", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "9602.T", name: "東宝", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "4704.T", name: "トレンドマイクロ", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "4684.T", name: "オービック", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "3923.T", name: "ラクス", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "3994.T", name: "マネーフォワード", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "3692.T", name: "FFRIセキュリティ", asset_type: "JP_EQUITY", market: "東G", sector_name: "情報通信" }
+  - { code: "4478.T", name: "フリー", asset_type: "JP_EQUITY", market: "東G", sector_name: "情報通信" }
+
+  # 自動車・FA・ロボティクス・機械
+  - { code: "7267.T", name: "ホンダ", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機" }
+  - { code: "6902.T", name: "デンソー", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機" }
+  - { code: "7269.T", name: "スズキ", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機" }
+  - { code: "7270.T", name: "SUBARU", asset_type: "JP_EQUITY", market: "東P", sector_name: "自動車・輸送機" }
+  - { code: "6861.T", name: "キーエンス", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6954.T", name: "ファナック", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6506.T", name: "安川電機", asset_type: "JP_EQUITY", market: "東P", sector_name: "電機・精密" }
+  - { code: "6273.T", name: "SMC", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "6383.T", name: "ダイフク", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "6367.T", name: "ダイキン工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "6301.T", name: "コマツ", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+
+  # 不動産・建設・資源・鉄鋼・高配当・Web3
+  - { code: "8801.T", name: "三井不動産", asset_type: "JP_EQUITY", market: "東P", sector_name: "不動産" }
+  - { code: "8802.T", name: "三菱地所", asset_type: "JP_EQUITY", market: "東P", sector_name: "不動産" }
+  - { code: "8830.T", name: "住友不動産", asset_type: "JP_EQUITY", market: "東P", sector_name: "不動産" }
+  - { code: "1802.T", name: "大林組", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1812.T", name: "鹿島建設", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1801.T", name: "大成建設", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1803.T", name: "清水建設", asset_type: "JP_EQUITY", market: "東P", sector_name: "建設・資材" }
+  - { code: "1605.T", name: "INPEX", asset_type: "JP_EQUITY", market: "東P", sector_name: "エネルギー資源" }
+  - { code: "5020.T", name: "ENEOS HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "エネルギー資源" }
+  - { code: "5401.T", name: "日本製鉄", asset_type: "JP_EQUITY", market: "東P", sector_name: "鉄鋼・非鉄" }
+  - { code: "5411.T", name: "JFE HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "鉄鋼・非鉄" }
+  - { code: "2914.T", name: "JT", asset_type: "JP_EQUITY", market: "東P", sector_name: "食品" }
+  - { code: "5108.T", name: "ブリヂストン", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+  - { code: "8697.T", name: "日本取引所G", asset_type: "JP_EQUITY", market: "東P", sector_name: "金融" }
+  - { code: "8410.T", name: "セブン銀行", asset_type: "JP_EQUITY", market: "東P", sector_name: "銀行" }
+  - { code: "4385.T", name: "メルカリ", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "4755.T", name: "楽天グループ", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "6098.T", name: "リクルートHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "サービス" }
+  - { code: "3659.T", name: "ネクソン", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+
+  # 耐量子計算機暗号(PQC)・フィジカルAI・レアアース・核融合・次世代インフラ追加銘柄
+  - { code: "3858.T", name: "ユビキタスAI", asset_type: "JP_EQUITY", market: "東S", sector_name: "情報通信" }
+  - { code: "3788.T", name: "GMOグローバルサインHD", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "4493.T", name: "サイバーセキュリティクラウド", asset_type: "JP_EQUITY", market: "東G", sector_name: "情報通信" }
+  - { code: "3626.T", name: "TIS", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "7911.T", name: "TOPPAN HD", asset_type: "JP_EQUITY", market: "東P", sector_name: "その他製品" }
+  - { code: "3993.T", name: "PKSHA Technology", asset_type: "JP_EQUITY", market: "東P", sector_name: "情報通信" }
+  - { code: "4082.T", name: "第一稀元素化学工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "素材・化学" }
+  - { code: "6269.T", name: "三井海洋開発", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "2768.T", name: "双日", asset_type: "JP_EQUITY", market: "東P", sector_name: "商社・卸売" }
+  - { code: "6326.T", name: "クボタ", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "6370.T", name: "栗田工業", asset_type: "JP_EQUITY", market: "東P", sector_name: "機械" }
+  - { code: "7711.T", name: "助川電気工業", asset_type: "JP_EQUITY", market: "東S", sector_name: "電機・精密" }
+
