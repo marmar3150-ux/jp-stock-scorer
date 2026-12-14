@@ -513,6 +513,7 @@ class StockRepository:
         config_hash: str | None = None,
     ) -> list[dict[str, Any]]:
         with self.connect() as conn:
+            use_bt: int | None = 0
             if config_hash:
                 row = conn.execute(
                     "SELECT MAX(signal_date) AS max_d FROM signal_logs WHERE is_backtest = 0 AND config_hash = ?",
@@ -520,6 +521,7 @@ class StockRepository:
                 ).fetchone()
                 target_date = row["max_d"] if row else None
                 if not target_date:
+                    use_bt = None
                     row2 = conn.execute(
                         "SELECT MAX(signal_date) AS max_d FROM signal_logs WHERE config_hash = ?",
                         (config_hash,),
@@ -531,19 +533,44 @@ class StockRepository:
                 ).fetchone()
                 target_date = row["max_d"] if row else None
                 if not target_date:
+                    use_bt = None
                     row2 = conn.execute("SELECT MAX(signal_date) AS max_d FROM signal_logs").fetchone()
                     target_date = row2["max_d"] if row2 else None
             if not target_date:
                 return []
-            q = """
+
+            sub_where = ["signal_date >= date(?, '-10 days')"]
+            sub_params: list[Any] = [target_date]
+            if use_bt is not None:
+                sub_where.append("is_backtest = ?")
+                sub_params.append(use_bt)
+            if config_hash:
+                sub_where.append("config_hash = ?")
+                sub_params.append(config_hash)
+            if horizon:
+                sub_where.append("horizon = ?")
+                sub_params.append(horizon)
+
+            q = f"""
+                WITH latest_per_key AS (
+                    SELECT code, horizon, MAX(signal_date) AS max_d
+                    FROM signal_logs
+                    WHERE {' AND '.join(sub_where)}
+                    GROUP BY code, horizon
+                )
                 SELECT s.*, st.name AS stock_name, st.asset_type, st.market, st.sector_name,
                        st.is_watchlist, st.currency, e.status
                 FROM signal_logs s
+                JOIN latest_per_key l
+                  ON s.code = l.code AND s.horizon = l.horizon AND s.signal_date = l.max_d
                 JOIN stocks st ON s.code = st.code
                 LEFT JOIN signal_evaluations e ON s.signal_id = e.signal_id
-                WHERE s.signal_date = ?
+                WHERE 1=1
             """
-            params: list[Any] = [target_date]
+            params: list[Any] = list(sub_params)
+            if use_bt is not None:
+                q += " AND s.is_backtest = ?"
+                params.append(use_bt)
             if config_hash:
                 q += " AND s.config_hash = ?"
                 params.append(config_hash)

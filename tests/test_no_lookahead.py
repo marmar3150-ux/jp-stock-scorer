@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,10 +12,12 @@ from src.evaluation.forward_checker import evaluate_signal_against_future
 from src.features.pipeline import build_stock_features
 from src.features.sector_flow import compute_market_regime_series
 from src.features.tick_size import round_to_tick
+from src.reporting.notifier import send_gmail_if_configured
 from src.runtime import load_all_configs
 from src.scoring.rakuten_order import build_rakuten_order_recipe
 from src.scoring.risk_manager import apply_headwind_rank_cap
 from src.scoring.scorer import score_stock_bar
+from src.storage.repository import StockRepository
 
 
 def _make_synthetic_ohlcv(n: int = 240, seed: int = 42) -> pd.DataFrame:
@@ -220,3 +224,115 @@ def test_causal_breakeven_no_same_bar_optimism():
     assert ev_be["exit_price"] >= 1000.0
     assert ev_be["return_pct"] > 0
 
+
+
+def test_latest_daily_signals_cross_timezone_watchlist(tmp_path) -> None:
+    """東京市場の最新日に米国監視銘柄の直近確定日(時差ズレ)が欠落せず取得できること."""
+    repo = StockRepository(tmp_path / "test.sqlite3")
+    cfg_hash = repo.register_config_snapshot("version: test\n")
+    repo.sync_universe(
+        [
+            {
+                "code": "7203.T",
+                "name": "トヨタ",
+                "asset_type": "JP_EQUITY",
+                "market": "東P",
+                "sector_name": "輸送用機器",
+                "is_watchlist": 1,
+                "currency": "JPY",
+            },
+            {
+                "code": "NVDA",
+                "name": "NVIDIA",
+                "asset_type": "US_EQUITY",
+                "market": "米国",
+                "sector_name": "半導体",
+                "is_watchlist": 1,
+                "currency": "USD",
+            },
+            {
+                "code": "OLD.T",
+                "name": "旧データ",
+                "asset_type": "JP_EQUITY",
+                "market": "東P",
+                "sector_name": "情報",
+                "is_watchlist": 0,
+                "currency": "JPY",
+            },
+        ],
+        {},
+    )
+
+    def _mk_sig(code: str, dt: str, score: float) -> tuple[dict, None]:
+        return (
+            {
+                "signal_date": dt,
+                "code": code,
+                "horizon": "SHORT",
+                "config_hash": cfg_hash,
+                "base_score": score,
+                "base_rank": "A",
+                "option_bonus": 0.0,
+                "sector_bonus": 0.0,
+                "regime_bonus": 0.0,
+                "adjusted_score": score,
+                "adjusted_rank": "A",
+                "style_tag": "DIP_BUY",
+                "signal_close": 1000.0,
+                "tp_price": 1100.0,
+                "tp_reason": "test",
+                "sl_price": 950.0,
+                "sl_reason": "test",
+                "risk_reward_ratio": 2.0,
+                "rakuten_order_type": "IFO",
+                "rakuten_order": {"summary": "test"},
+                "indicator_details": {"pillars": {}},
+                "is_backtest": 0,
+            },
+            None,
+        )
+
+    repo.upsert_signals_with_evaluations(
+        [
+            _mk_sig("7203.T", "2026-12-14", 82.0),
+            _mk_sig("NVDA", "2026-12-11", 78.0),
+            _mk_sig("OLD.T", "2026-11-30", 90.0),
+        ]
+    )
+
+    rows = repo.get_latest_daily_signals(horizon="SHORT", config_hash=cfg_hash)
+    codes = {r["code"] for r in rows}
+    assert "7203.T" in codes
+    assert "NVDA" in codes
+    assert "OLD.T" not in codes
+
+
+def test_gmail_notifier_smtp_mock(monkeypatch) -> None:
+    """Gmail SMTP通知の環境変数判定と送信処理(SMTP_SSLモック)が正しく動作すること."""
+    monkeypatch.delenv("GMAIL_ADDRESS", raising=False)
+    monkeypatch.delenv("GMAIL_APP_PASSWORD", raising=False)
+    monkeypatch.delenv("GMAIL_TO_ADDRESS", raising=False)
+    assert send_gmail_if_configured("test body") is False
+
+    monkeypatch.setenv("GMAIL_ADDRESS", "sender@gmail.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")
+    monkeypatch.setenv("GMAIL_TO_ADDRESS", "dest@example.com")
+
+    mock_srv = MagicMock()
+    with patch("smtplib.SMTP_SSL") as mock_smtp_cls:
+        mock_smtp_cls.return_value.__enter__.return_value = mock_srv
+        ok = send_gmail_if_configured("**本文テスト**\nhttps://example.com", subject="テスト件名")
+
+    assert ok is True
+    mock_smtp_cls.assert_called_once()
+    call_args = mock_smtp_cls.call_args
+    assert call_args.args == ("smtp.gmail.com", 465)
+    assert call_args.kwargs.get("timeout") == 15
+    assert call_args.kwargs.get("context") is not None
+    mock_srv.login.assert_called_once_with("sender@gmail.com", "abcdefghijklmnop")
+    mock_srv.send_message.assert_called_once()
+    sent_msg = mock_srv.send_message.call_args[0][0]
+    assert "sender@gmail.com" in sent_msg["From"]
+    assert "dest@example.com" in sent_msg["To"]
+    assert "テスト件名" in sent_msg["Subject"]
+    assert "**" not in sent_msg.get_content()

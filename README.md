@@ -58,16 +58,25 @@ python3 run_backtest.py --refresh
 
 - **公開スマホダッシュボードURL**: https://marmar3150-ux.github.io/jp-stock-scorer/
 
-[`.github/workflows/scheduled_report.yml`](.github/workflows/scheduled_report.yml) により、平日日本時間 **1日4回** 自動実行し、GitHub Pages へのダッシュボード公開（および設定時は Discord / Slack へのプッシュ通知）を行います。
+[`.github/workflows/scheduled_report.yml`](.github/workflows/scheduled_report.yml) により、平日日本時間 **1日4回** 自動実行し、GitHub Pages へのダッシュボード公開（および設定時は Gmail / Discord / Slack への自動通知）を行います。
 
-- **07:30 JST**: 米国引け後・寄り前ブリーフィング
-- **12:05 JST**: 前場折り返し速報
-- **16:10 JST**: 大引け確定・答え合わせ＆DB記録
-- **20:00 JST**: 夜間PTS・国策/機関声明イベント速報スキャン＋最新日足更新
+- **07:37 JST**: 米国引け後・寄り前ブリーフィング
+- **12:12 JST**: 前場折り返し速報
+- **16:17 JST**: 大引け確定・答え合わせ＆DB記録
+- **20:07 JST**: 夜間PTS・国策/機関声明イベント速報スキャン＋最新日足更新
 
 ### スマホでの使い方（アプリ化）
 - **iPhone (Safari)**: https://marmar3150-ux.github.io/jp-stock-scorer/ を開き、共有ボタン（□↑）→ **「ホーム画面に追加」**
 - **Android (Chrome)**: 同URLを開き、右上メニュー（︙）→ **「ホーム画面に追加」**（またはアプリをインストール）
+
+### （任意）Gmail 自動通知（Discord不要）の設定手順
+Discord を使わなくても、Google アカウントの「アプリパスワード」を使って 1日4回メールでダッシュボードURLと上位銘柄を自動受信できます。
+1. Google アカウントの **セキュリティ → 2段階認証プロセス → アプリパスワード** で「メール用」などの名前を付けて 16桁のアプリパスワードを発行します。
+2. GitHub リポジトリの **Settings → Secrets and variables → Actions → New repository secret** を開き、以下を登録します。
+   - `GMAIL_ADDRESS`: 送信元に使うご自身の Gmail アドレス
+   - `GMAIL_APP_PASSWORD`: 発行した 16桁のアプリパスワード
+   - `GMAIL_TO_ADDRESS`: （任意）受信先を変えたい場合のみ指定（未設定時は `GMAIL_ADDRESS` 宛てに送信）
+   - `DASHBOARD_URL`: （任意）未設定時は自動で `https://marmar3150-ux.github.io/jp-stock-scorer/` を付与
 
 ### （任意）Discord / Slack プッシュ通知を後から有効にする手順
 1. Discord（サーバー設定 → 連携サービス → ウェブフック）または Slack で Incoming Webhook URL を発行します。

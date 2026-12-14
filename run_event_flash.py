@@ -46,10 +46,15 @@ def run_event_flash(days_back: int = 10, notify: bool = True) -> list[dict[str, 
             t2 = f"{pp['t2_target_price']:,.0f}円" if pp["t2_target_price"] is not None else "—"
             lines.append(f"  ・{pp['code']} {pp['name']} | 終値 {px} → PTS上限 {pmax} / T+2目標 {t2}")
 
+    dash_url = (
+        os.environ.get("DASHBOARD_URL", "").strip()
+        or "https://marmar3150-ux.github.io/jp-stock-scorer/"
+    )
+    lines.extend(["", f"📱 ダッシュボード: {dash_url}"])
     msg = "\n".join(lines)
     print(msg)
     (OUTPUTS_DIR / "event_flash_preview.txt").write_text(msg, encoding="utf-8")
-    if notify and (os.environ.get("DISCORD_WEBHOOK_URL") or os.environ.get("SLACK_WEBHOOK_URL")):
+    if notify:
         send_webhook_if_configured(msg)
     return events
 

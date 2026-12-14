@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -274,6 +275,10 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
     short_sa.sort(key=lambda x: x["adjusted_score"], reverse=True)
     mid_sa.sort(key=lambda x: x["adjusted_score"], reverse=True)
 
+    dash_url = (
+        os.environ.get("DASHBOARD_URL", "").strip()
+        or "https://marmar3150-ux.github.io/jp-stock-scorer/"
+    )
     push_text = build_push_summary_text(
         as_of_date=latest_jp_date,
         regime_info=latest_regime,
@@ -281,6 +286,7 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
         top_themes=themes_only,
         top_signals_short=short_sa,
         top_signals_mid=mid_sa,
+        dashboard_url=dash_url,
         event_flash=event_flash,
     )
     (OUTPUTS_DIR / "push_notification_preview.txt").write_text(push_text, encoding="utf-8")

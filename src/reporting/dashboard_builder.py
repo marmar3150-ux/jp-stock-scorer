@@ -648,18 +648,19 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         <h2 class="text-base font-bold">PC起動不要・スマホ自動配信の運用ガイド</h2>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
-            <h3 class="font-bold">1. 1日3回の自動スケジュール (.github/workflows)</h3>
+            <h3 class="font-bold">1. 1日4回の自動スケジュール (.github/workflows)</h3>
             <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
-              <li><strong>07:30 JST (寄り前)</strong>: 米国SOX・NASDAQ・ドル円を反映した地合い速報</li>
-              <li><strong>12:00 JST (前場引け)</strong>: 20分ディレイデータで当日の資金流入テーマ速報</li>
-              <li><strong>16:00 JST (大引け確定)</strong>: 確定日足スコアリング＋過去ログ自動答え合わせ＋SQLite蓄積</li>
+              <li><strong>07:37 JST (寄り前)</strong>: 米国SOX・NASDAQ・ドル円を反映した地合い速報</li>
+              <li><strong>12:12 JST (前場折り返し)</strong>: 前場引けデータで当日の資金流入テーマ速報</li>
+              <li><strong>16:17 JST (大引け確定)</strong>: 確定日足スコアリング＋過去ログ自動答え合わせ＋SQLite蓄積</li>
+              <li><strong>20:07 JST (夜間PTS速報)</strong>: 国策・機関声明イベント速報スキャン</li>
             </ul>
           </div>
           <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
             <h3 class="font-bold">2. スマホからの確認＆楽天iSPEED入力</h3>
             <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
               <li>GitHub Pages URLをスマホ「ホーム画面に追加」でアプリ化</li>
-              <li>Discord / Slack Webhookを設定すれば、16時にS/A銘柄と旬テーマTOP3を自動通知</li>
+              <li>Gmail（アプリパスワード）・Discord・Slackを設定すれば、配信時にS/A銘柄・旬テーマTOP3・URLを自動通知</li>
               <li>各銘柄の詳細モーダルにある<strong>iSPEED注文レシピ</strong>(IFO / IFDトレイリング / リザーブ)をそのまま入力</li>
             </ul>
           </div>
@@ -702,16 +703,26 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       <div id="md-score-banner" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
 
       <!-- Candlestick + TP/SL Canvas -->
-      <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-xl p-2 space-y-1">
-        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] px-1 flex-wrap gap-1">
-          <span>日足チャート (直近45本: MA5/25/75・BB±2σ・ダウ節目)</span>
-          <div class="flex items-center gap-2 tabular-nums">
-            <span class="text-[var(--success)] font-semibold">--- TP(利確)</span>
-            <span class="text-[var(--error)] font-semibold">--- SL(損切)</span>
+      <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-xl p-2 space-y-1.5">
+        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] px-1 flex-wrap gap-1.5">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span id="chart-caption">日足チャート (直近15本拡大: MA5/25/75)</span>
+            <span id="chart-span-badge" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] tabular-nums"></span>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <div class="inline-flex items-center gap-0.5 bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
+              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--primary)] text-[var(--primary-foreground)]" data-cr="zoom">拡大(15本)</button>
+              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]" data-cr="fit">45本(値動き)</button>
+              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]" data-cr="full">TP/SL全体</button>
+            </div>
+            <div class="flex items-center gap-2 tabular-nums">
+              <span class="text-[var(--success)] font-semibold">--- TP(利確)</span>
+              <span class="text-[var(--error)] font-semibold">--- SL(損切)</span>
+            </div>
           </div>
         </div>
         <div class="w-full overflow-x-auto">
-          <canvas id="stock-chart" class="w-full block" style="height: 240px;"></canvas>
+          <canvas id="stock-chart" class="w-full block" style="height: 280px;"></canvas>
         </div>
       </div>
 
@@ -746,6 +757,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       search: "",
       themeFilter: "",
       selectedCode: null,
+      chartRange: "zoom",
     }};
 
     const RANK_STYLE = {{
@@ -1255,8 +1267,26 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       const canvas = document.getElementById("stock-chart");
       if (!canvas || !item || !item.bars || !item.bars.length) return;
 
+      document.querySelectorAll(".cr-btn").forEach(b => {{
+        const active = b.dataset.cr === state.chartRange;
+        b.className = active
+          ? "cr-btn px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--primary)] text-[var(--primary-foreground)]"
+          : "cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]";
+      }});
+
+      const bars = state.chartRange === "zoom" ? item.bars.slice(-15) : item.bars;
+      if (!bars.length) return;
+
+      const capEl = document.getElementById("chart-caption");
+      if (capEl) {{
+        if (state.chartRange === "zoom") capEl.textContent = "日足チャート (直近" + bars.length + "本拡大: MA5/25/75)";
+        else if (state.chartRange === "fit") capEl.textContent = "日足チャート (" + bars.length + "本値動きフィット: MA5/25/75)";
+        else capEl.textContent = "日足チャート (" + bars.length + "本 + TP/SL・BB±2σ全体)";
+      }}
+
       const styles = getComputedStyle(document.documentElement);
       const colFg = styles.getPropertyValue("--foreground").trim() || "#0f172a";
+      const colCard = styles.getPropertyValue("--card").trim() || "#ffffff";
       const colMuted = styles.getPropertyValue("--muted-foreground").trim() || "#64748b";
       const colBorder = styles.getPropertyValue("--border").trim() || "#cbd5e1";
       const colSuccess = styles.getPropertyValue("--success").trim() || "#16a34a";
@@ -1267,54 +1297,81 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const W = Math.max(300, Math.floor(rect.width));
-      const H = 240;
+      const H = 280;
       canvas.width = W * dpr;
       canvas.height = H * dpr;
       const ctx = canvas.getContext("2d");
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, W, H);
 
-      const bars = item.bars;
-      const padL = 8, padR = 54, padT = 12, padB = 22;
-      const chartH = Math.floor((H - padT - padB) * 0.78);
+      const padL = 8, padR = 58, padT = 14, padB = 22;
+      const chartH = Math.floor((H - padT - padB) * 0.80);
       const volTop = padT + chartH + 8;
       const volH = H - padB - volTop;
       const plotW = W - padL - padR;
 
       let pMin = Infinity, pMax = -Infinity, vMax = 1;
       for (const b of bars) {{
-        if (b.l !== null) pMin = Math.min(pMin, b.l);
-        if (b.h !== null) pMax = Math.max(pMax, b.h);
-        if (b.bbu !== null) pMax = Math.max(pMax, b.bbu);
-        if (b.bbl !== null) pMin = Math.min(pMin, b.bbl);
-        if (b.v !== null) vMax = Math.max(vMax, b.v);
+        if (b.l !== null && b.l !== undefined) pMin = Math.min(pMin, b.l);
+        if (b.h !== null && b.h !== undefined) pMax = Math.max(pMax, b.h);
+        if (state.chartRange === "full") {{
+          if (b.bbu !== null && b.bbu !== undefined) pMax = Math.max(pMax, b.bbu);
+          if (b.bbl !== null && b.bbl !== undefined) pMin = Math.min(pMin, b.bbl);
+        }}
+        if (b.v !== null && b.v !== undefined) vMax = Math.max(vMax, b.v);
       }}
-      pMin = Math.min(pMin, sc.sl_price);
-      pMax = Math.max(pMax, sc.tp_price);
-      const span = Math.max(pMax - pMin, 1e-4);
-      pMin -= span * 0.06;
-      pMax += span * 0.06;
+      if (state.chartRange === "full") {{
+        pMin = Math.min(pMin, sc.sl_price);
+        pMax = Math.max(pMax, sc.tp_price);
+      }}
+      const lastBar = bars[bars.length - 1];
+      const lastC = (lastBar && lastBar.c !== null && lastBar.c !== undefined) ? lastBar.c : sc.close_price;
+      if (!isFinite(pMin) || !isFinite(pMax)) {{
+        pMin = lastC;
+        pMax = lastC;
+      }}
+      const rawSpan = Math.max(pMax - pMin, 1e-4);
+      const minSpan = Math.max(1e-4, lastC * 0.018);
+      const effSpan = Math.max(rawSpan, minSpan);
+      const midP = (pMin + pMax) / 2;
+      pMin = midP - effSpan * 0.58;
+      pMax = midP + effSpan * 0.58;
 
+      const spanBadge = document.getElementById("chart-span-badge");
+      if (spanBadge) {{
+        const pctRaw = lastC > 0 ? (rawSpan / lastC) * 100 : 0;
+        const pctView = lastC > 0 ? ((pMax - pMin) / lastC) * 100 : 0;
+        spanBadge.textContent = "値幅 " + pctRaw.toFixed(1) + "% (表示 " + pctView.toFixed(1) + "%)";
+      }}
+
+      const dec = item.currency === "USD" ? 1 : ((pMax - pMin) < 10 ? 1 : 0);
+      const fmtP = p => Number(p).toFixed(dec);
       const yOf = p => padT + (1 - (p - pMin) / (pMax - pMin)) * chartH;
       const stepX = plotW / bars.length;
-      const candleW = Math.max(3, Math.floor(stepX * 0.62));
+      const candleW = Math.min(26, Math.max(3, Math.floor(stepX * 0.62)));
 
-      // Grid lines
+      // Grid lines (5 levels: g=0..4)
       ctx.strokeStyle = colBorder;
       ctx.lineWidth = 0.7;
       ctx.font = "11px sans-serif";
       ctx.fillStyle = colMuted;
-      for (let g = 0; g <= 3; g++) {{
-        const pv = pMin + (pMax - pMin) * (g / 3);
+      for (let g = 0; g <= 4; g++) {{
+        const pv = pMin + (pMax - pMin) * (g / 4);
         const yy = yOf(pv);
         ctx.beginPath();
         ctx.moveTo(padL, yy);
         ctx.lineTo(W - padR, yy);
         ctx.stroke();
-        ctx.fillText(pv.toFixed(item.currency === "USD" ? 1 : 0), W - padR + 4, yy + 3);
+        ctx.fillText(fmtP(pv), W - padR + 4, yy + 3);
       }}
 
-      // BB Fill / Lines & MAs
+      // Clip price plot area so MAs/BB/candles stay clean during zoomed Y-axis
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, chartH);
+      ctx.clip();
+
+      // BB Lines & MAs
       const drawLine = (key, color, dash = []) => {{
         ctx.save();
         ctx.strokeStyle = color;
@@ -1339,20 +1396,15 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       drawLine("ma25", colWarn);
       drawLine("ma5", colPrimary);
 
-      // Candles & Volume
+      // Candles
       bars.forEach((b, i) => {{
         const cx = padL + i * stepX + stepX / 2;
         const isUp = b.c >= b.o;
         const col = isUp ? colSuccess : colError;
 
-        // Volume bar
-        const vh = (b.v / vMax) * volH;
-        ctx.fillStyle = isUp ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.35)";
-        ctx.fillRect(cx - candleW / 2, volTop + volH - vh, candleW, vh);
-
         // Wick
         ctx.strokeStyle = col;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(cx, yOf(b.h));
         ctx.lineTo(cx, yOf(b.l));
@@ -1362,34 +1414,86 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const yO = yOf(b.o);
         const yC = yOf(b.c);
         const top = Math.min(yO, yC);
-        const bh = Math.max(1.5, Math.abs(yC - yO));
+        const bh = Math.max(2, Math.abs(yC - yO));
         ctx.fillStyle = col;
         ctx.fillRect(cx - candleW / 2, top, candleW, bh);
       }});
 
-      // TP & SL Horizontal Dashed Lines
-      const drawHLine = (price, color, label) => {{
-        const y = yOf(price);
+      ctx.restore();
+
+      // Volume bars
+      bars.forEach((b, i) => {{
+        const cx = padL + i * stepX + stepX / 2;
+        const isUp = b.c >= b.o;
+        const vh = (b.v / vMax) * volH;
+        ctx.fillStyle = isUp ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.35)";
+        ctx.fillRect(cx - candleW / 2, volTop + volH - vh, candleW, vh);
+      }});
+
+      // Latest close dotted line + right-margin pill
+      if (lastC !== null && lastC !== undefined && isFinite(lastC)) {{
+        const yLast = Math.max(padT, Math.min(padT + chartH, yOf(lastC)));
         ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = colFg;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
         ctx.beginPath();
-        ctx.moveTo(padL, y);
-        ctx.lineTo(W - padR, y);
+        ctx.moveTo(padL, yLast);
+        ctx.lineTo(W - padR, yLast);
         ctx.stroke();
-        ctx.fillStyle = color;
-        ctx.font = "bold 11px sans-serif";
-        ctx.fillText(label, W - padR + 4, Math.max(12, Math.min(H - 28, y + 3)));
+        const lbl = fmtP(lastC);
+        ctx.font = "bold 10px sans-serif";
+        const boxW = Math.max(38, ctx.measureText(lbl).width + 8);
+        const boxY = Math.max(padT - 8, Math.min(padT + chartH - 8, yLast - 8));
+        ctx.fillStyle = colPrimary;
+        ctx.fillRect(W - padR + 2, boxY, Math.min(padR - 3, boxW), 16);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(lbl, W - padR + 5, boxY + 11.5);
+        ctx.restore();
+      }}
+
+      // Smart TP & SL Horizontal Dashed Lines or Pinned Off-Scale Pills
+      const drawSmartLevel = (price, color, tag, pillOffsetRow) => {{
+        ctx.save();
+        if (price >= pMin && price <= pMax) {{
+          const y = yOf(price);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(W - padR, y);
+          ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.font = "bold 10px sans-serif";
+          ctx.fillText(tag + " " + price, W - padR + 4, Math.max(padT + 10, Math.min(padT + chartH - 4, y + 3)));
+        }} else {{
+          const above = price > pMax;
+          const arrow = above ? "▲ " : "▼ ";
+          const text = arrow + tag + " " + price;
+          ctx.font = "bold 10px sans-serif";
+          const tw = ctx.measureText(text).width;
+          const pw = tw + 10;
+          const ph = 16;
+          const px = W - padR - pw - 4;
+          const py = above ? (padT + 3 + pillOffsetRow * 18) : (padT + chartH - ph - 3 - pillOffsetRow * 18);
+          ctx.fillStyle = colCard;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(px, py, pw, ph);
+          ctx.strokeRect(px, py, pw, ph);
+          ctx.fillStyle = color;
+          ctx.fillText(text, px + 5, py + 11.5);
+        }}
         ctx.restore();
       }};
-      drawHLine(sc.tp_price, colSuccess, "TP " + sc.tp_price);
-      drawHLine(sc.sl_price, colError, "SL " + sc.sl_price);
+      drawSmartLevel(sc.tp_price, colSuccess, "TP", 0);
+      drawSmartLevel(sc.sl_price, colError, "SL", (sc.tp_price > pMax && sc.sl_price > pMax) || (sc.tp_price < pMin && sc.sl_price < pMin) ? 1 : 0);
 
       // X-axis first/mid/last date labels
       ctx.fillStyle = colMuted;
       ctx.font = "11px sans-serif";
-      const idxs = [0, Math.floor(bars.length / 2), bars.length - 1];
+      const idxs = bars.length >= 3 ? [0, Math.floor(bars.length / 2), bars.length - 1] : [0, bars.length - 1];
       idxs.forEach(idx => {{
         const dt = bars[idx].d.slice(5);
         const x = Math.min(W - padR - 32, Math.max(padL, padL + idx * stepX));
@@ -1427,6 +1531,16 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     document.getElementById("clear-theme-btn").addEventListener("click", () => {{
       state.themeFilter = "";
       renderSignalsTab();
+    }});
+    document.querySelectorAll(".cr-btn").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        state.chartRange = btn.dataset.cr;
+        const item = DATA.signals.find(x => x.code === state.selectedCode);
+        if (item) {{
+          const sc = state.horizon === "short" ? item.short : item.mid;
+          drawStockChart(item, sc);
+        }}
+      }});
     }});
     document.getElementById("md-close").addEventListener("click", () => {{
       document.getElementById("detail-modal").classList.add("hidden");

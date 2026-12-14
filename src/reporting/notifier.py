@@ -1,10 +1,13 @@
-"""Discord / Slack / 標準テキスト通知ヘルパー（スマホプッシュ通知用）."""
+"""Discord / Slack / Gmail / 標準テキスト通知ヘルパー（スマホプッシュ通知用）."""
 
 from __future__ import annotations
 
 import json
 import os
+import smtplib
+import ssl
 import urllib.request
+from email.message import EmailMessage
 from typing import Any
 
 
@@ -86,30 +89,70 @@ def build_push_summary_text(
     return "\n".join(lines)
 
 
+def send_gmail_if_configured(text: str, subject: str | None = None) -> bool:
+    """環境変数 GMAIL_ADDRESS と GMAIL_APP_PASSWORD が設定されていればGmail送信する."""
+    gmail_addr = os.environ.get("GMAIL_ADDRESS", "").strip()
+    gmail_pass = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+    gmail_to = os.environ.get("GMAIL_TO_ADDRESS", "").strip() or gmail_addr
+    if not gmail_addr or not gmail_pass:
+        return False
+
+    clean_text = text.replace("**", "")
+    if subject:
+        subj = subject.replace("**", "").strip()
+    else:
+        first_line = next((ln.strip() for ln in clean_text.splitlines() if ln.strip()), "")
+        subj = (first_line[:120] if first_line else "日本株スイング定時分析レポート")
+
+    msg = EmailMessage()
+    msg["Subject"] = subj
+    msg["From"] = gmail_addr
+    msg["To"] = gmail_to
+    msg.set_content(clean_text)
+
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15, context=ctx) as smtp:
+        smtp.login(gmail_addr, gmail_pass)
+        smtp.send_message(msg)
+    return True
+
+
 def send_webhook_if_configured(text: str) -> bool:
-    """環境変数 DISCORD_WEBHOOK_URL または SLACK_WEBHOOK_URL があれば送信する."""
+    """環境変数 DISCORD_WEBHOOK_URL / SLACK_WEBHOOK_URL / GMAIL_* があれば送信する."""
     discord_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     slack_url = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
     sent = False
 
-    if discord_url:
-        payload = json.dumps({"content": text[:1950]}).encode("utf-8")
-        req = urllib.request.Request(
-            discord_url,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "jp-stock-scorer/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=10):
+    try:
+        if send_gmail_if_configured(text):
             sent = True
+    except Exception as exc:
+        print(f"  [WARN] 通知送信失敗(Gmail): {exc}")
+
+    if discord_url:
+        try:
+            payload = json.dumps({"content": text[:1950]}).encode("utf-8")
+            req = urllib.request.Request(
+                discord_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "jp-stock-scorer/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                sent = True
+        except Exception as exc:
+            print(f"  [WARN] 通知送信失敗(Discord): {exc}")
 
     if slack_url:
-        payload = json.dumps({"text": text[:3900]}).encode("utf-8")
-        req = urllib.request.Request(
-            slack_url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10):
-            sent = True
+        try:
+            payload = json.dumps({"text": text[:3900]}).encode("utf-8")
+            req = urllib.request.Request(
+                slack_url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                sent = True
+        except Exception as exc:
+            print(f"  [WARN] 通知送信失敗(Slack): {exc}")
 
     return sent

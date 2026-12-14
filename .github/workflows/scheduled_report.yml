@@ -2,14 +2,14 @@ name: Scheduled JP Stock Scoring & Mobile Dashboard
 
 on:
   schedule:
-    # 平日 JST 07:30 (UTC 22:30 前日) - 米国引け後・寄り前ブリーフィング
-    - cron: "30 22 * * 0-4"
-    # 平日 JST 12:05 (UTC 03:05) - 前場折り返し速報
-    - cron: "5 3 * * 1-5"
-    # 平日 JST 16:10 (UTC 07:10) - 大引け確定・答え合わせ＆DB記録
-    - cron: "10 7 * * 1-5"
-    # 平日 JST 20:00 (UTC 11:00) - 夜間PTS・国策/機関声明イベント速報スキャン
-    - cron: "0 11 * * 1-5"
+    # 平日 JST 07:37 (UTC 22:37 前日) - 米国引け後・寄り前ブリーフィング
+    - cron: "37 22 * * 0-4"
+    # 平日 JST 12:12 (UTC 03:12) - 前場折り返し速報
+    - cron: "12 3 * * 1-5"
+    # 平日 JST 16:17 (UTC 07:17) - 大引け確定・答え合わせ＆DB記録
+    - cron: "17 7 * * 1-5"
+    # 平日 JST 20:07 (UTC 11:07) - 夜間PTS・国策/機関声明イベント速報スキャン
+    - cron: "7 11 * * 1-5"
   push:
     branches:
       - main
@@ -95,7 +95,10 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_TO_ADDRESS: ${{ secrets.GMAIL_TO_ADDRESS }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL || 'https://marmar3150-ux.github.io/jp-stock-scorer/' }}
         run: |
           HOUR_JST=$(TZ=Asia/Tokyo date +%-H)
           EVENT_NAME="${{ github.event_name }}"
