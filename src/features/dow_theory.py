@@ -20,6 +20,7 @@ def compute_dow_features(
     そのため df.iloc[:t+1] に対する結果と df 全体の t 番目の結果が完全に一致する。
     """
     n = len(df)
+    opens = df["open"].astype(float).to_numpy()
     highs = df["high"].astype(float).to_numpy()
     lows = df["low"].astype(float).to_numpy()
     closes = df["close"].astype(float).to_numpy()
@@ -37,6 +38,8 @@ def compute_dow_features(
     sl2_arr = np.full(n, np.nan)
     trend_arr = ["RANGE"] * n
     breakout_arr = np.zeros(n, dtype=bool)
+    dt_warn_arr = np.zeros(n, dtype=bool)
+    db_bo_arr = np.zeros(n, dtype=bool)
     dist_sl1_atr = np.full(n, np.nan)
     dist_sh1_atr = np.full(n, np.nan)
 
@@ -44,6 +47,8 @@ def compute_dow_features(
     sh_list: list[tuple[int, float]] = []
     sl_list: list[tuple[int, float]] = []
     last_pivot_type: str | None = None  # "H" | "L"
+    max_span = 45 if left_bars <= 4 else 85
+    max_recency = 12 if left_bars <= 4 else 22
 
     prev_sh1_for_bo: float = np.nan
 
@@ -144,6 +149,46 @@ def compute_dow_features(
             if math.isfinite(sh1):
                 dist_sh1_atr[t] = (sh1 - c_t) / atr_t
 
+            # ダブルトップ天井警戒（厳格因果: 確定済みSH2/SH1とその間の谷のみ参照）
+            if len(sh_list) >= 2 and len(sl_list) >= 1:
+                sh2_idx, sh2_px = sh_list[-2]
+                sh1_idx, sh1_px = sh_list[-1]
+                valley_px = np.nan
+                for idx_l, px_l in reversed(sl_list):
+                    if sh2_idx < idx_l < sh1_idx:
+                        valley_px = px_l
+                        break
+                span = sh1_idx - sh2_idx
+                rec = t - sh1_idx
+                if math.isfinite(valley_px) and 4 <= span <= max_span and 0 < rec <= max_recency:
+                    peak_diff = sh1_px - sh2_px
+                    if -1.5 * atr_t <= peak_diff <= 0.6 * atr_t:
+                        if c_t < min(sh1_px, sh2_px) and (
+                            c_t <= valley_px + 0.3 * atr_t
+                            or (c_t <= sh1_px - 0.6 * atr_t and c_t < float(opens[t]))
+                        ):
+                            dt_warn_arr[t] = True
+
+            # 二番底 / 逆三尊ネックライン突破（厳格因果: 統合1ルール）
+            if t >= 2 and len(sl_list) >= 2 and len(sh_list) >= 1:
+                sl2_idx, sl2_px = sl_list[-2]
+                sl1_idx, sl1_px = sl_list[-1]
+                neck_px = np.nan
+                for idx_h, px_h in reversed(sh_list):
+                    if sl2_idx < idx_h < sl1_idx:
+                        neck_px = px_h
+                        break
+                span = sl1_idx - sl2_idx
+                rec = t - sl1_idx
+                if math.isfinite(neck_px) and 4 <= span <= max_span and 0 < rec <= max_recency + 8:
+                    if sl1_px >= sl2_px - 0.5 * atr_t and (neck_px - min(sl1_px, sl2_px)) >= 1.5 * atr_t:
+                        if (
+                            c_t > neck_px
+                            and (float(closes[t - 1]) <= neck_px or float(closes[t - 2]) <= neck_px)
+                            and c_t >= float(opens[t])
+                        ):
+                            db_bo_arr[t] = True
+
     return pd.DataFrame(
         {
             f"{prefix}_sh1": sh1_arr,
@@ -154,6 +199,8 @@ def compute_dow_features(
             f"{prefix}_sl2": sl2_arr,
             f"{prefix}_trend": trend_arr,
             f"{prefix}_breakout": breakout_arr,
+            f"{prefix}_double_top_warn": dt_warn_arr,
+            f"{prefix}_double_bottom_bo": db_bo_arr,
             f"{prefix}_dist_sl1_atr": dist_sl1_atr,
             f"{prefix}_dist_sh1_atr": dist_sh1_atr,
         }

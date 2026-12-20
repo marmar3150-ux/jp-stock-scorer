@@ -44,12 +44,20 @@ def score_stock_bar(
     w_dow = float(weights.get("dow_structure", 22.0 if h_key == "short" else 28.0))
     w_ma = float(weights.get("ma_structure", 22.0 if h_key == "short" else 26.0))
     w_bb = float(weights.get("bb_volatility", 20.0 if h_key == "short" else 16.0))
-    w_cdl = float(weights.get("candlestick", 18.0 if h_key == "short" else 10.0))
-    w_vol = float(weights.get("volume_flow", 18.0 if h_key == "short" else 20.0))
+    w_cdl = float(weights.get("candlestick", 0.0))
+    w_vol = float(weights.get("volume_flow", 24.0 if h_key == "short" else 22.0))
 
     overheat_dev = float(s_cfg.get("overheat_dev_ma25_pct", 12.0 if h_key == "short" else 15.0))
+    hammer_bon = float(s_cfg.get("hammer_bonus", 5.0 if h_key == "short" else 3.5))
+    w_hammer_bon = float(s_cfg.get("weekly_hammer_bonus", 2.0 if h_key == "short" else 4.5))
+    engulf_bon = float(s_cfg.get("engulfing_bonus", 5.0 if h_key == "short" else 4.5))
+    w_engulf_bon = float(s_cfg.get("weekly_engulfing_bonus", 2.0 if h_key == "short" else 4.5))
+    cdl_bon_cap = float(s_cfg.get("cdl_bonus_cap", 6.0))
+    db_bo_bon = float(s_cfg.get("double_bottom_bo_bonus", 4.0 if h_key == "short" else 5.0))
+    pat_bon_cap = float(s_cfg.get("pattern_bonus_cap", 8.0))
     fk_pen = float(s_cfg.get("falling_knife_penalty", 10.0 if h_key == "short" else 8.0))
     ss_pen = float(s_cfg.get("shooting_star_penalty", 6.0 if h_key == "short" else 4.0))
+    dt_pen = float(s_cfg.get("double_top_penalty", 6.0))
 
     # 1. スタイル分類 (加点減点とは独立)
     style_tag, style_label = classify_style(row, prev_row, params=params)
@@ -281,45 +289,48 @@ def score_stock_bar(
     bb_pts = round(_clip(p_bb, 0.0, 1.0) * w_bb, 2)
 
     # ==================================================================
-    # Pillar 4: 酒田五法・ローソク足 (normalized 0..1 -> * w_cdl)
+    # Pillar 4: 酒田五法・ローソク足 (v1.2以降は外枠ボーナス/減点ハイブリッドへ移行しw_cdl=0)
     # ==================================================================
     rng = max(high_p - low_p, 1e-6)
     close_pos = (close - low_p) / rng
     is_bull = close > open_p
 
-    p_cdl = 0.0
-    if bool(getattr(row, "cdl_morning_star", False)):
-        p_cdl += 0.55
-    if bool(getattr(row, "cdl_engulfing", False)):
-        p_cdl += 0.52
-    if bool(getattr(row, "cdl_hammer", False)):
-        p_cdl += 0.50
-    if bool(getattr(row, "cdl_piercing", False)):
-        p_cdl += 0.42
-    if bool(getattr(row, "cdl_three_soldiers", False)):
-        p_cdl += 0.42
+    if w_cdl > 0.0:
+        p_cdl = 0.0
+        if bool(getattr(row, "cdl_morning_star", False)):
+            p_cdl += 0.55
+        if bool(getattr(row, "cdl_engulfing", False)):
+            p_cdl += 0.52
+        if bool(getattr(row, "cdl_hammer", False)):
+            p_cdl += 0.50
+        if bool(getattr(row, "cdl_piercing", False)):
+            p_cdl += 0.42
+        if bool(getattr(row, "cdl_three_soldiers", False)):
+            p_cdl += 0.42
 
-    if is_bull and close_pos >= 0.65:
-        p_cdl += 0.38
-    elif is_bull and close_pos >= 0.45:
-        p_cdl += 0.22
-    elif not is_bull and close_pos >= 0.62:
-        p_cdl += 0.14
+        if is_bull and close_pos >= 0.65:
+            p_cdl += 0.38
+        elif is_bull and close_pos >= 0.45:
+            p_cdl += 0.22
+        elif not is_bull and close_pos >= 0.62:
+            p_cdl += 0.14
 
-    w_bonus = 0.0
-    if bool(getattr(row, "cdl_weekly_engulfing", False)):
-        w_bonus += 0.48
-    if bool(getattr(row, "cdl_weekly_hammer", False)):
-        w_bonus += 0.38
-    if bool(getattr(row, "cdl_weekly_strong", False)):
-        w_bonus += 0.32
+        w_bonus = 0.0
+        if bool(getattr(row, "cdl_weekly_engulfing", False)):
+            w_bonus += 0.48
+        if bool(getattr(row, "cdl_weekly_hammer", False)):
+            w_bonus += 0.38
+        if bool(getattr(row, "cdl_weekly_strong", False)):
+            w_bonus += 0.32
 
-    if h_key == "mid":
-        p_cdl = 0.45 * min(1.0, p_cdl) + 0.55 * min(1.0, w_bonus)
+        if h_key == "mid":
+            p_cdl = 0.45 * min(1.0, p_cdl) + 0.55 * min(1.0, w_bonus)
+        else:
+            p_cdl = min(1.0, p_cdl + 0.25 * w_bonus)
+
+        cdl_pts = round(_clip(p_cdl, 0.0, 1.0) * w_cdl, 2)
     else:
-        p_cdl = min(1.0, p_cdl + 0.25 * w_bonus)
-
-    cdl_pts = round(_clip(p_cdl, 0.0, 1.0) * w_cdl, 2)
+        cdl_pts = 0.0
 
     # ==================================================================
     # Pillar 5: 出来高・売買代金需給 (normalized 0..1 -> * w_vol)
@@ -365,9 +376,38 @@ def score_stock_bar(
     vol_pts = round(_clip(p_vol, 0.0, 1.0) * w_vol, 2)
 
     # ------------------------------------------------------------------
-    # 純粋テクニカル基本点 合計 & 危険パターン減点
+    # 純粋テクニカル基本点 合計 & パターン加点・減点ハイブリッド
     # ------------------------------------------------------------------
     raw_base = dow_pts + ma_pts + bb_pts + cdl_pts + vol_pts
+
+    dow_prefix = "dow_s" if h_key == "short" else "dow_m"
+    dow_dt_warn = bool(getattr(row, f"{dow_prefix}_double_top_warn", False))
+    dow_db_bo = bool(getattr(row, f"{dow_prefix}_double_bottom_bo", False))
+
+    bonus_notes: list[str] = []
+    pattern_bonus = 0.0
+    if w_cdl == 0.0:
+        cdl_bonus = 0.0
+        if bool(getattr(row, "cdl_hammer", False)) and style_tag != "REVERSAL" and hammer_bon > 0:
+            cdl_bonus += hammer_bon
+            bonus_notes.append(f"長下ヒゲ反発(+{hammer_bon:g})")
+        if bool(getattr(row, "cdl_engulfing", False)) and engulf_bon > 0:
+            cdl_bonus += engulf_bon
+            bonus_notes.append(f"陽の包み足(+{engulf_bon:g})")
+        if bool(getattr(row, "cdl_weekly_hammer", False)) and style_tag != "REVERSAL" and w_hammer_bon > 0:
+            cdl_bonus += w_hammer_bon
+            bonus_notes.append(f"5日下ヒゲ(+{w_hammer_bon:g})")
+        if bool(getattr(row, "cdl_weekly_engulfing", False)) and w_engulf_bon > 0:
+            cdl_bonus += w_engulf_bon
+            bonus_notes.append(f"5日包み足(+{w_engulf_bon:g})")
+        cdl_bonus = min(cdl_bon_cap, cdl_bonus)
+
+        struct_bonus = 0.0
+        if dow_db_bo and db_bo_bon > 0:
+            struct_bonus += db_bo_bon
+            bonus_notes.append(f"二番底/逆三尊ネックライン突破(+{db_bo_bon:g})")
+        pattern_bonus = round(min(pat_bon_cap, cdl_bonus + struct_bonus), 1)
+
     penalties = 0.0
     penalty_notes: list[str] = []
     if bool(getattr(row, "cdl_falling_knife", False)):
@@ -376,6 +416,9 @@ def score_stock_bar(
     if bool(getattr(row, "cdl_shooting_star", False)):
         penalties += ss_pen
         penalty_notes.append(f"長上ヒゲ警戒(-{ss_pen:.0f})")
+    if dow_dt_warn and dt_pen > 0:
+        penalties += dt_pen
+        penalty_notes.append(f"ダブルトップ警戒(-{dt_pen:g})")
 
     # 流動性足切りチェック (日本株)
     min_liq = float(params.get("liquidity", {}).get("min_avg_turnover_5d_jpy", 100_000_000))
@@ -384,7 +427,7 @@ def score_stock_bar(
         penalties += 8.0
         penalty_notes.append("流動性不足<1億円(-8)")
 
-    base_score = round(_clip(raw_base - penalties, 0.0, 100.0), 1)
+    base_score = round(_clip(raw_base + pattern_bonus - penalties, 0.0, 100.0), 1)
 
     # ------------------------------------------------------------------
     # 利確・損切り・RR算出 & RRガードレール
@@ -468,6 +511,10 @@ def score_stock_bar(
         "sector_flow_score": round(sector_flow_score, 1) if sector_flow_score is not None else None,
         "regime_label": (regime_info or {}).get("regime_label", "中立"),
         "regime_reasons": (regime_info or {}).get("reasons", []),
+        "pattern_bonus": pattern_bonus,
+        "bonuses": bonus_notes,
+        "dow_double_top_warn": dow_dt_warn,
+        "dow_double_bottom_bo": dow_db_bo,
         "penalties": penalty_notes,
         "rr_guardrail_note": " / ".join(guard_notes) if guard_notes else None,
         "is_thin_liquidity": is_thin_liquidity,

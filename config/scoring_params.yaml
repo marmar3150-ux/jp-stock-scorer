@@ -3,7 +3,7 @@
 # すべての配点・閾値・ATR係数・検証ルールをここで一括管理（チューニング可能）
 # ==============================================================================
 
-version: "1.1.0"
+version: "1.2.0"
 
 # 1. 流動性・ユニバースフィルタ
 liquidity:
@@ -62,25 +62,41 @@ style_classifier:
 scoring:
   short:
     weights:
-      dow_structure: 22.0
-      ma_structure: 22.0
-      bb_volatility: 20.0
-      candlestick: 16.0
-      volume_flow: 20.0
+      dow_structure: 26.0
+      ma_structure: 26.0
+      bb_volatility: 24.0
+      candlestick: 0.0                  # 必須柱から外枠ボーナス/減点ハイブリッドへ移行
+      volume_flow: 24.0
     overheat_dev_ma25_pct: 9.5          # +9.5%超の過度な乖離は短期飛び乗り減点
+    hammer_bonus: 5.0                   # 日足・長下ヒゲ反発 (※下降転換REVERSAL除く)
+    weekly_hammer_bonus: 2.0            # 5日合成・長下ヒゲ (※下降転換REVERSAL除く)
+    engulfing_bonus: 5.0                # 日足・陽の包み足
+    weekly_engulfing_bonus: 2.0         # 5日合成・陽の包み足
+    cdl_bonus_cap: 6.0                  # ローソク足ボーナス上限
+    double_bottom_bo_bonus: 4.0         # 二番底/逆三尊ネックライン突破ボーナス
+    pattern_bonus_cap: 8.0              # パターン総合ボーナス上限
     falling_knife_penalty: 12.0         # 大陰線安値引けペナルティ
     shooting_star_penalty: 7.0          # 長上ヒゲ陰線ペナルティ
+    double_top_penalty: 6.0             # ダブルトップ天井警戒ペナルティ
 
   mid:
     weights:
-      dow_structure: 28.0
-      ma_structure: 26.0
-      bb_volatility: 16.0
-      candlestick: 10.0                 # 合成5日足（疑似週足）ベース
-      volume_flow: 20.0                 # 20日Up/Down出来高比率・相対RS重視
+      dow_structure: 31.0
+      ma_structure: 29.0
+      bb_volatility: 18.0
+      candlestick: 0.0                  # 必須柱から外枠ボーナス/減点ハイブリッドへ移行
+      volume_flow: 22.0                 # 20日Up/Down出来高比率・相対RS重視
     overheat_dev_ma25_pct: 13.0
+    hammer_bonus: 3.5
+    weekly_hammer_bonus: 4.5
+    engulfing_bonus: 4.5
+    weekly_engulfing_bonus: 4.5
+    cdl_bonus_cap: 6.0
+    double_bottom_bo_bonus: 5.0         # 二番底/逆三尊ネックライン突破ボーナス
+    pattern_bonus_cap: 8.0
     falling_knife_penalty: 10.0
     shooting_star_penalty: 5.0
+    double_top_penalty: 6.0
 
 # 7. セクター資金流入・地合いオプション補正（基本点と分離して別枠加算）
 option_bonus:

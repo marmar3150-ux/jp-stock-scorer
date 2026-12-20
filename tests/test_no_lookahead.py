@@ -61,7 +61,9 @@ def test_strict_no_lookahead_prefix_invariance():
         "ma5", "ma25", "ma75", "bb_mid", "bb_std", "bb_z", "bb_width_pct_rank",
         "atr14", "rsi14", "vol_ratio_20", "up_down_vol_ratio_20",
         "dow_s_sh1", "dow_s_sl1", "dow_s_trend", "dow_s_breakout",
+        "dow_s_double_top_warn", "dow_s_double_bottom_bo",
         "dow_m_sh1", "dow_m_sl1", "dow_m_trend",
+        "dow_m_double_top_warn", "dow_m_double_bottom_bo",
         "cdl_hammer", "cdl_engulfing", "cdl_falling_knife", "rs_20d_vs_topix",
     ]
 
@@ -336,3 +338,133 @@ def test_gmail_notifier_smtp_mock(monkeypatch) -> None:
     assert "dest@example.com" in sent_msg["To"]
     assert "テスト件名" in sent_msg["Subject"]
     assert "**" not in sent_msg.get_content()
+
+
+def test_v12_curated_hybrid_and_dow_pattern_scoring() -> None:
+    """v1.2.0厳選ローソク足ハイブリッド(転換下ヒゲ除外)・包み足・上限・ダウ構造加減点を検証."""
+    params, _, _, _ = load_all_configs()
+
+    def _base_row(**overrides) -> pd.Series:
+        base = {
+            "date": "2026-12-10",
+            "open": 1000.0,
+            "high": 1025.0,
+            "low": 995.0,
+            "close": 1020.0,
+            "atr14": 25.0,
+            "ma5": 1005.0,
+            "ma25": 1000.0,
+            "ma75": 980.0,
+            "ma200": 950.0,
+            "ma5_slope": 0.002,
+            "ma25_slope": 0.002,
+            "ma75_slope": 0.001,
+            "dev_ma25_pct": 2.0,
+            "bb_mid": 1000.0,
+            "bb_upper2": 1080.0,
+            "bb_z": 0.5,
+            "bb_width_pct_rank": 40.0,
+            "rsi14": 54.0,
+            "vol_ratio_20": 1.25,
+            "up_down_vol_ratio_20": 1.25,
+            "turnover_ratio_5_25": 1.1,
+            "rs_20d_vs_topix": 1.5,
+            "avg_turnover_5d": 1_000_000_000.0,
+            "high_20d_prev": 1050.0,
+            "dow_s_trend": "UPTREND",
+            "dow_m_trend": "UPTREND",
+            "dow_s_breakout": False,
+            "dow_s_sh1": 1060.0,
+            "dow_s_sl1": 970.0,
+            "dow_s_sl2": 940.0,
+            "dow_m_sh1": 1090.0,
+            "dow_m_sl1": 950.0,
+            "dow_m_sl2": 910.0,
+            "dow_s_dist_sl1_atr": 2.0,
+            "dow_s_dist_sh1_atr": 1.6,
+            "dow_m_dist_sl1_atr": 2.8,
+            "dow_m_dist_sh1_atr": 2.8,
+            "dow_s_double_top_warn": False,
+            "dow_s_double_bottom_bo": False,
+            "dow_m_double_top_warn": False,
+            "dow_m_double_bottom_bo": False,
+            "cdl_hammer": False,
+            "cdl_weekly_hammer": False,
+            "cdl_engulfing": False,
+            "cdl_weekly_engulfing": False,
+            "cdl_falling_knife": False,
+            "cdl_shooting_star": False,
+            "cdl_label": "通常足",
+        }
+        base.update(overrides)
+        return pd.Series(base)
+
+    prev = _base_row(close=1002.0, ma5=1004.0, ma25=1000.0, bb_z=0.1)
+
+    # 1. DIP_BUY: hammer applies +5.0pt (SHORT)
+    r_plain = _base_row()
+    sc_plain = score_stock_bar(r_plain, prev, "SHORT", params)
+    assert sc_plain["style_tag"] == "DIP_BUY"
+    assert sc_plain["indicator_details"]["pattern_bonus"] == 0.0
+
+    sc_ham = score_stock_bar(_base_row(cdl_hammer=True), prev, "SHORT", params)
+    assert sc_ham["style_tag"] == "DIP_BUY"
+    assert sc_ham["indicator_details"]["pattern_bonus"] == 5.0
+    assert any("長下ヒゲ反発" in b for b in sc_ham["indicator_details"]["bonuses"])
+
+    # 2. REVERSAL: hammer bonus MUST be excluded, while engulfing applies
+    r_rev = _base_row(
+        close=960.0, open=950.0, ma5=965.0, ma25=1000.0, ma75=1050.0,
+        ma25_slope=-0.005, ma75_slope=-0.003, dev_ma25_pct=-4.0,
+        dow_s_trend="DOWNTREND", dow_m_trend="DOWNTREND",
+        cdl_hammer=True,
+    )
+    sc_rev = score_stock_bar(r_rev, prev, "SHORT", params)
+    assert sc_rev["style_tag"] == "REVERSAL"
+    assert sc_rev["indicator_details"]["pattern_bonus"] == 0.0
+
+    r_rev_eng = r_rev.copy()
+    r_rev_eng["cdl_engulfing"] = True
+    sc_rev_eng = score_stock_bar(r_rev_eng, prev, "SHORT", params)
+    assert sc_rev_eng["style_tag"] == "REVERSAL"
+    assert sc_rev_eng["indicator_details"]["pattern_bonus"] == 5.0
+    assert any("陽の包み足" in b for b in sc_rev_eng["indicator_details"]["bonuses"])
+
+    # 3. Candlestick bonus cap at 6.0 (hammer + engulfing + weekly_hammer = 12 -> capped at 6.0)
+    sc_cap = score_stock_bar(
+        _base_row(cdl_hammer=True, cdl_engulfing=True, cdl_weekly_hammer=True),
+        prev, "SHORT", params,
+    )
+    assert sc_cap["indicator_details"]["pattern_bonus"] == 6.0
+
+    # 4. Dow double-top warning penalty (-6.0 SHORT)
+    sc_dt = score_stock_bar(_base_row(dow_s_double_top_warn=True), prev, "SHORT", params)
+    assert any("ダブルトップ警戒" in p for p in sc_dt["indicator_details"]["penalties"])
+    assert sc_dt["base_score"] == pytest.approx(max(0.0, sc_plain["base_score"] - 6.0), abs=0.2)
+
+    # 5. Dow double-bottom / inverse H&S neckline breakout bonus (+5.0 MID)
+    sc_mid_plain = score_stock_bar(r_plain, prev, "MID", params)
+    sc_mid_db = score_stock_bar(_base_row(dow_m_double_bottom_bo=True), prev, "MID", params)
+    assert sc_mid_db["indicator_details"]["pattern_bonus"] == 5.0
+    assert any("二番底/逆三尊ネックライン突破" in b for b in sc_mid_db["indicator_details"]["bonuses"])
+    assert sc_mid_db["base_score"] == pytest.approx(min(100.0, sc_mid_plain["base_score"] + 5.0), abs=0.2)
+
+
+def test_dashboard_tpsl_only_chart() -> None:
+    """ダッシュボードのチャートがTP/SL全体のみに一本化され、切替ボタンが削除されていること."""
+    from src.reporting.dashboard_builder import render_dashboard_html
+
+    dummy_payload = {
+        "meta": {"as_of_date": "2026-12-18", "regime": {}, "counts": {}},
+        "macro": [],
+        "themes": [],
+        "sector_etfs": [],
+        "event_flash": [],
+        "signals": [],
+        "verification": {"short": {}, "mid": {}, "recent_resolved": [], "pending_sample": []},
+    }
+    html = render_dashboard_html(dummy_payload)
+    assert "拡大(15本)" not in html
+    assert "cr-btn" not in html
+    assert "TP/SL・BB±2σ全体" in html
+    assert "テクニカル4本柱内訳" in html

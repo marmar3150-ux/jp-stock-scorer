@@ -706,19 +706,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-xl p-2 space-y-1.5">
         <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] px-1 flex-wrap gap-1.5">
           <div class="flex items-center gap-1.5 flex-wrap">
-            <span id="chart-caption">日足チャート (直近15本拡大: MA5/25/75)</span>
+            <span id="chart-caption">日足チャート (45本 + TP/SL・BB±2σ全体)</span>
             <span id="chart-span-badge" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] tabular-nums"></span>
           </div>
-          <div class="flex items-center gap-2 flex-wrap">
-            <div class="inline-flex items-center gap-0.5 bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
-              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--primary)] text-[var(--primary-foreground)]" data-cr="zoom">拡大(15本)</button>
-              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]" data-cr="fit">45本(値動き)</button>
-              <button type="button" class="cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]" data-cr="full">TP/SL全体</button>
-            </div>
-            <div class="flex items-center gap-2 tabular-nums">
-              <span class="text-[var(--success)] font-semibold">--- TP(利確)</span>
-              <span class="text-[var(--error)] font-semibold">--- SL(損切)</span>
-            </div>
+          <div class="flex items-center gap-2 tabular-nums">
+            <span class="text-[var(--success)] font-semibold">--- TP(利確)</span>
+            <span class="text-[var(--error)] font-semibold">--- SL(損切)</span>
           </div>
         </div>
         <div class="w-full overflow-x-auto">
@@ -726,10 +719,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         </div>
       </div>
 
-      <!-- 5-Pillar Breakdown & Option Bonus -->
+      <!-- 4-Pillar Breakdown & Option Bonus -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
         <div class="border border-[var(--border)] rounded-xl p-3 space-y-2">
-          <h3 class="font-bold">テクニカル5項目内訳（基本点 100点満点）</h3>
+          <h3 class="font-bold">テクニカル4本柱内訳（基本点100点＋パターン加減点）</h3>
           <div id="md-pillars" class="space-y-1.5"></div>
           <div id="md-notes" class="text-xs text-[var(--muted-foreground)] pt-1 border-t border-[var(--border)]"></div>
         </div>
@@ -757,7 +750,6 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       search: "",
       themeFilter: "",
       selectedCode: null,
-      chartRange: "zoom",
     }};
 
     const RANK_STYLE = {{
@@ -958,9 +950,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                 <div class="font-semibold">1 : ${{sc.risk_reward_ratio.toFixed(2)}}</div>
               </div>
             </div>
-            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-              <span>${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}</span>
-              <span class="font-medium text-[var(--primary)]">${{sc.rakuten_order_type}} ▸</span>
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] gap-2">
+              <span class="truncate">${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}${{sc.details.dow_double_bottom_bo ? ' <span class="text-[var(--success)] font-bold">🚀二番底/逆三尊突破</span>' : ''}}${{sc.details.dow_double_top_warn ? ' <span class="text-[var(--error)] font-bold">⚠️ダブルトップ警戒</span>' : ''}}</span>
+              <span class="font-medium text-[var(--primary)] shrink-0">${{sc.rakuten_order_type}} ▸</span>
             </div>
           </article>
         `;
@@ -1200,9 +1192,13 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         ["① ダウ理論・節目構造", p.dow, p.dow_max],
         ["② 移動平均線構造", p.ma, p.ma_max],
         ["③ BB・ボラ適性", p.bb, p.bb_max],
-        ["④ 酒田五法・ローソク足", p.candlestick, p.candlestick_max],
-        ["⑤ 出来高・売買代金需給", p.volume, p.volume_max],
       ];
+      if (Number(p.candlestick_max || 0) > 0) {{
+        rows.push(["④ 酒田五法・ローソク足", p.candlestick, p.candlestick_max]);
+        rows.push(["⑤ 出来高・売買代金需給", p.volume, p.volume_max]);
+      }} else {{
+        rows.push(["④ 出来高・売買代金需給", p.volume, p.volume_max]);
+      }}
       document.getElementById("md-pillars").innerHTML = rows.map(([label, val, maxv]) => {{
         const pct = maxv > 0 ? Math.min(100, (val / maxv) * 100) : 0;
         return `
@@ -1219,11 +1215,14 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       }}).join("");
 
       const met = sc.details.metrics || {{}};
+      const bons = (sc.details.bonuses || []).join("・");
+      const bonVal = Number(sc.details.pattern_bonus || 0);
       const pens = (sc.details.penalties || []).join("・");
       const rrNote = sc.details.rr_guardrail_note ? ` ／ ガードレール: ${{sc.details.rr_guardrail_note}}` : "";
       document.getElementById("md-notes").innerHTML = `
         <div>RSI14: <strong>${{met.rsi14}}</strong> ｜ 25MA乖離: <strong>${{met.dev_ma25_pct}}%</strong> ｜ 出来高比: <strong>${{met.vol_ratio_20}}x</strong> ｜ 5日代金: <strong>${{met.avg_turnover_5d_oku}}億円</strong></div>
         <div>TP根拠: ${{sc.tp_reason}} ／ SL根拠: ${{sc.sl_reason}}${{rrNote}}</div>
+        ${{bons ? `<div class="text-[var(--success)] font-semibold mt-0.5">加点 (+${{bonVal.toFixed(1)}}pt): ${{bons}}</div>` : ""}}
         ${{pens ? `<div class="text-[var(--error)] font-semibold mt-0.5">減点: ${{pens}}</div>` : ""}}
       `;
 
@@ -1267,21 +1266,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       const canvas = document.getElementById("stock-chart");
       if (!canvas || !item || !item.bars || !item.bars.length) return;
 
-      document.querySelectorAll(".cr-btn").forEach(b => {{
-        const active = b.dataset.cr === state.chartRange;
-        b.className = active
-          ? "cr-btn px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--primary)] text-[var(--primary-foreground)]"
-          : "cr-btn px-2 py-0.5 rounded text-[11px] font-bold text-[var(--muted-foreground)]";
-      }});
-
-      const bars = state.chartRange === "zoom" ? item.bars.slice(-15) : item.bars;
+      const bars = item.bars;
       if (!bars.length) return;
 
       const capEl = document.getElementById("chart-caption");
       if (capEl) {{
-        if (state.chartRange === "zoom") capEl.textContent = "日足チャート (直近" + bars.length + "本拡大: MA5/25/75)";
-        else if (state.chartRange === "fit") capEl.textContent = "日足チャート (" + bars.length + "本値動きフィット: MA5/25/75)";
-        else capEl.textContent = "日足チャート (" + bars.length + "本 + TP/SL・BB±2σ全体)";
+        capEl.textContent = "日足チャート (" + bars.length + "本 + TP/SL・BB±2σ全体)";
       }}
 
       const styles = getComputedStyle(document.documentElement);
@@ -1314,16 +1304,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       for (const b of bars) {{
         if (b.l !== null && b.l !== undefined) pMin = Math.min(pMin, b.l);
         if (b.h !== null && b.h !== undefined) pMax = Math.max(pMax, b.h);
-        if (state.chartRange === "full") {{
-          if (b.bbu !== null && b.bbu !== undefined) pMax = Math.max(pMax, b.bbu);
-          if (b.bbl !== null && b.bbl !== undefined) pMin = Math.min(pMin, b.bbl);
-        }}
+        if (b.bbu !== null && b.bbu !== undefined) pMax = Math.max(pMax, b.bbu);
+        if (b.bbl !== null && b.bbl !== undefined) pMin = Math.min(pMin, b.bbl);
         if (b.v !== null && b.v !== undefined) vMax = Math.max(vMax, b.v);
       }}
-      if (state.chartRange === "full") {{
-        pMin = Math.min(pMin, sc.sl_price);
-        pMax = Math.max(pMax, sc.tp_price);
-      }}
+      pMin = Math.min(pMin, sc.sl_price);
+      pMax = Math.max(pMax, sc.tp_price);
       const lastBar = bars[bars.length - 1];
       const lastC = (lastBar && lastBar.c !== null && lastBar.c !== undefined) ? lastBar.c : sc.close_price;
       if (!isFinite(pMin) || !isFinite(pMax)) {{
@@ -1531,16 +1517,6 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     document.getElementById("clear-theme-btn").addEventListener("click", () => {{
       state.themeFilter = "";
       renderSignalsTab();
-    }});
-    document.querySelectorAll(".cr-btn").forEach(btn => {{
-      btn.addEventListener("click", () => {{
-        state.chartRange = btn.dataset.cr;
-        const item = DATA.signals.find(x => x.code === state.selectedCode);
-        if (item) {{
-          const sc = state.horizon === "short" ? item.short : item.mid;
-          drawStockChart(item, sc);
-        }}
-      }});
     }});
     document.getElementById("md-close").addEventListener("click", () => {{
       document.getElementById("detail-modal").classList.add("hidden");
