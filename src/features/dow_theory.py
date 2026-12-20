@@ -39,6 +39,7 @@ def compute_dow_features(
     trend_arr = ["RANGE"] * n
     breakout_arr = np.zeros(n, dtype=bool)
     dt_warn_arr = np.zeros(n, dtype=bool)
+    hs_warn_arr = np.zeros(n, dtype=bool)
     db_bo_arr = np.zeros(n, dtype=bool)
     dist_sl1_atr = np.full(n, np.nan)
     dist_sh1_atr = np.full(n, np.nan)
@@ -169,6 +170,37 @@ def compute_dow_features(
                         ):
                             dt_warn_arr[t] = True
 
+            # 明示的な三尊（ヘッド＆ショルダーズ）右肩崩れ（厳格因果: 確定済み3山2谷のみ参照）
+            if len(sh_list) >= 3 and len(sl_list) >= 2:
+                sh3_idx, sh3_px = sh_list[-3]  # 左肩
+                sh2_idx, sh2_px = sh_list[-2]  # 頭
+                sh1_idx, sh1_px = sh_list[-1]  # 右肩
+                v1_px = np.nan
+                for idx_l, px_l in reversed(sl_list):
+                    if sh3_idx < idx_l < sh2_idx:
+                        v1_px = px_l
+                        break
+                v2_px = np.nan
+                for idx_l, px_l in reversed(sl_list):
+                    if sh2_idx < idx_l < sh1_idx:
+                        v2_px = px_l
+                        break
+                total_span = sh1_idx - sh3_idx
+                rec = t - sh1_idx
+                if (
+                    math.isfinite(v1_px)
+                    and math.isfinite(v2_px)
+                    and 8 <= total_span <= int(max_span * 1.8)
+                    and 0 < rec <= max_recency
+                ):
+                    if sh2_px > sh3_px + 0.3 * atr_t and sh2_px > sh1_px + 0.3 * atr_t:
+                        if c_t < sh1_px and (
+                            c_t <= v2_px + 0.3 * atr_t
+                            or (c_t <= sh1_px - 0.6 * atr_t and c_t < float(opens[t]))
+                        ):
+                            hs_warn_arr[t] = True
+                            dt_warn_arr[t] = True
+
             # 二番底 / 逆三尊ネックライン突破（厳格因果: 統合1ルール）
             if t >= 2 and len(sl_list) >= 2 and len(sh_list) >= 1:
                 sl2_idx, sl2_px = sl_list[-2]
@@ -200,6 +232,7 @@ def compute_dow_features(
             f"{prefix}_trend": trend_arr,
             f"{prefix}_breakout": breakout_arr,
             f"{prefix}_double_top_warn": dt_warn_arr,
+            f"{prefix}_head_shoulders_warn": hs_warn_arr,
             f"{prefix}_double_bottom_bo": db_bo_arr,
             f"{prefix}_dist_sl1_atr": dist_sl1_atr,
             f"{prefix}_dist_sh1_atr": dist_sh1_atr,

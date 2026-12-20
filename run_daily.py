@@ -236,6 +236,7 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
                 "rakuten_order_type": recipe["order_type"],
                 "entry_action": recipe["entry_action"],
                 "gap_skip_limit": recipe["gap_skip_limit"],
+                "rank_summary": sc["indicator_details"].get("rank_summary", ""),
             }
             csv_rows.append(flat)
             if sc["adjusted_rank"] in ("S", "A"):

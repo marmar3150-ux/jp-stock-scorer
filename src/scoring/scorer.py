@@ -26,6 +26,222 @@ def _clip(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
+def _build_pillar_reasons_and_summary(
+    *,
+    h_key: str,
+    style_tag: str,
+    d_trend: str,
+    d_bo: bool,
+    high_20d_prev: float,
+    close: float,
+    open_p: float,
+    dist_sl1: float,
+    dist_sh1: float,
+    higher_short_low: bool,
+    ma5: float,
+    ma25: float,
+    ma75: float,
+    ma200: float,
+    prev_close: float,
+    prev_ma25: float,
+    ma25_slope: float,
+    dev_ma25: float,
+    overheat_dev: float,
+    bb_z: float,
+    prev_bb_z: float,
+    bb_pct_rank: float,
+    atr_pct: float,
+    rsi14: float,
+    is_bull: bool,
+    vol_ratio: float,
+    up_down_vol: float,
+    rs_20d: float,
+    dow_pts: float,
+    w_dow: float,
+    ma_pts: float,
+    w_ma: float,
+    bb_pts: float,
+    w_bb: float,
+    vol_pts: float,
+    w_vol: float,
+    base_score: float,
+    option_bonus: float,
+    adjusted_score: float,
+    adjusted_rank: str,
+    rr: float,
+    bonus_notes: list[str],
+    penalty_notes: list[str],
+    hw_cap_msg: str | None,
+    adj_rr_cap_msg: str | None,
+    guard_notes: list[str],
+    params: dict[str, Any],
+) -> tuple[dict[str, str], str]:
+    """LLM不使用・確定ロジックで各柱の根拠文とランク総評（1〜2文）を生成する."""
+    # 1. ダウ理論
+    trend_map = {
+        "UPTREND": "上昇トレンド",
+        "HIGHER_LOW": "安値切り上げ",
+        "RANGE": "レンジ圏",
+        "DOWNTREND": "下降トレンド",
+    }
+    d_parts = [trend_map.get(d_trend, d_trend)]
+    if d_bo or (np.isfinite(high_20d_prev) and close > high_20d_prev):
+        d_parts.append("高値ブレイク")
+    elif style_tag == "DIP_BUY" and np.isfinite(dist_sl1) and 0.4 <= dist_sl1 <= 2.4:
+        d_parts.append("押し安値付近の好位置")
+    elif style_tag == "REVERSAL" and higher_short_low:
+        d_parts.append("短期安値切り上げ初動")
+    if np.isfinite(dist_sh1) and 0.0 < dist_sh1 < 0.7:
+        d_parts.append("上値抵抗線接近")
+    elif np.isfinite(dist_sl1) and dist_sl1 < 0.0:
+        d_parts.append("押し安値割れ")
+    dow_reason = "・".join(d_parts)
+
+    # 2. 移動平均線
+    has_ma75 = np.isfinite(ma25) and np.isfinite(ma75)
+    has_ma200 = np.isfinite(ma200)
+    if (
+        style_tag == "REVERSAL"
+        and np.isfinite(ma25)
+        and np.isfinite(prev_ma25)
+        and close > ma25
+        and prev_close <= prev_ma25
+    ):
+        ma_align = "25MA奪還GC"
+    elif h_key == "mid" and has_ma200 and np.isfinite(ma75) and close > ma75 > ma200 and np.isfinite(ma5) and ma5 > ma25 > ma75:
+        ma_align = "200MA上パーフェクトオーダー"
+    elif np.isfinite(ma5) and has_ma75 and ma5 > ma25 > ma75:
+        ma_align = "5>25>75MA配列"
+    elif has_ma75 and ma25 > ma75:
+        ma_align = "25MA>75MA上向き" if ma25_slope > 0.0 else "25MA>75MA推移"
+    elif np.isfinite(ma25) and close > ma25:
+        ma_align = "25MA上で推移"
+    else:
+        ma_align = "25MA割れ弱含み"
+
+    if dev_ma25 > overheat_dev:
+        ma_pos = f"乖離過熱({dev_ma25:+.1f}%)"
+    elif style_tag == "DIP_BUY" and 0.0 <= dev_ma25 <= 4.0 and ma25_slope >= 0.0:
+        ma_pos = "25MA上押し目維持"
+    else:
+        ma_pos = f"25MA乖離{dev_ma25:+.1f}%"
+    ma_reason = f"{ma_align}・{ma_pos}"
+
+    # 3. BB・ボラ適性
+    if style_tag == "BREAKOUT" and bb_pct_rank <= 45.0 and 0.8 <= bb_z <= 1.9:
+        bb_state = f"BBスクイーズ初動({bb_z:+.1f}σ)"
+    elif style_tag == "BREAKOUT" and 0.8 <= bb_z <= 1.9:
+        bb_state = f"BB{bb_z:+.1f}σ伸び始め"
+    elif bb_z > 2.25:
+        bb_state = f"BB過熱({bb_z:+.1f}σ)"
+    elif style_tag == "DIP_BUY" and prev_bb_z <= -1.5 and bb_z >= -1.4 and close > open_p:
+        bb_state = "-2σ付近から反発"
+    elif style_tag == "DIP_BUY" and -0.4 <= bb_z <= 1.3 and close >= open_p:
+        bb_state = "BB中央反発"
+    elif style_tag == "REVERSAL" and prev_bb_z <= -1.4 and bb_z > -1.3 and close > open_p:
+        bb_state = "-2σ付近から反発"
+    else:
+        bb_state = f"BB{bb_z:+.1f}σ"
+
+    bb_parts = [bb_state]
+    if style_tag == "DIP_BUY" and atr_pct > 3.8:
+        bb_parts.append(f"ボラ過大(ATR {atr_pct:.1f}%)")
+    if rsi14 > 70.0:
+        bb_parts.append(f"RSI過熱({rsi14:.0f})")
+    elif rsi14 < 38.0:
+        bb_parts.append(f"RSI弱め({rsi14:.0f})")
+    elif (style_tag in ("BREAKOUT", "DIP_BUY") and 45.0 <= rsi14 <= 63.0) or (
+        style_tag == "REVERSAL" and 35.0 <= rsi14 <= 56.0
+    ):
+        bb_parts.append(f"RSI適温({rsi14:.0f})")
+    else:
+        bb_parts.append(f"RSI {rsi14:.0f}")
+    bb_reason = "・".join(bb_parts)
+
+    # 4. 出来高・売買代金需給
+    if is_bull and vol_ratio >= 1.35:
+        v_parts = [f"出来高急増({vol_ratio:.2f}x)"]
+    elif is_bull and vol_ratio >= 1.15:
+        v_parts = [f"出来高増({vol_ratio:.2f}x)"]
+    elif vol_ratio < 0.85:
+        v_parts = [f"出来高薄({vol_ratio:.2f}x)"]
+    else:
+        v_parts = [f"出来高並({vol_ratio:.2f}x)"]
+    if up_down_vol >= 1.15:
+        v_parts.append("買い優勢")
+    elif up_down_vol < 0.85:
+        v_parts.append("売り優勢")
+    if np.isfinite(rs_20d) and rs_20d >= 3.0:
+        v_parts.append(f"対TOPIX強い({rs_20d:+.1f}%)")
+    elif np.isfinite(rs_20d) and rs_20d <= -8.0 and style_tag != "REVERSAL":
+        v_parts.append(f"対TOPIX弱い({rs_20d:+.1f}%)")
+    vol_reason = "・".join(v_parts)
+
+    pillar_reasons = {
+        "dow": dow_reason,
+        "ma": ma_reason,
+        "bb": bb_reason,
+        "volume": vol_reason,
+    }
+
+    # 総評文生成
+    items = [
+        ("ダウ理論", dow_pts, w_dow, dow_reason),
+        ("移動平均", ma_pts, w_ma, ma_reason),
+        ("BB・ボラ", bb_pts, w_bb, bb_reason),
+        ("出来高", vol_pts, w_vol, vol_reason),
+    ]
+    valid = [x for x in items if x[2] > 0]
+    desc = sorted(valid, key=lambda x: x[1] / x[2], reverse=True)
+    asc = sorted(valid, key=lambda x: x[1] / x[2])
+
+    strong = [f"{r}({p:.0f}/{m:.0f})" for (_, p, m, r) in desc if (p / m) >= 0.65][:2]
+    if not strong and desc:
+        _, p, m, r = desc[0]
+        strong = [f"{r}({p:.0f}/{m:.0f})"]
+
+    weak_name, weak_pts, weak_max, weak_reason = asc[0] if asc else ("指標", 0.0, 1.0, "低調")
+    weak2_name = asc[1][0] if len(asc) >= 2 else "他項目"
+
+    s_min = float(params.get("ranks", {}).get("S_min_score", 78.0))
+    s_min_rr = float(params.get("ranks", {}).get("rr_guardrails", {}).get("S_min_rr", 1.5))
+
+    if adjusted_rank == "S":
+        strength_part = "・".join(strong)
+        extras: list[str] = []
+        if bonus_notes:
+            extras.append(f"加点({'・'.join(bonus_notes)})")
+        if option_bonus > 0:
+            extras.append(f"環境追い風({option_bonus:+.1f}pt)")
+        extras.append(f"RR 1:{rr:.2f}クリア")
+        rank_summary = f"【Sの決め手】{strength_part}。" + "、".join(extras) + "。"
+    elif adjusted_rank == "A":
+        strength_part = "・".join(strong)
+        if bonus_notes:
+            strength_part = f"{strength_part}・加点({'・'.join(bonus_notes)})" if strength_part else f"加点({'・'.join(bonus_notes)})"
+        if hw_cap_msg:
+            bottleneck = hw_cap_msg
+        elif adj_rr_cap_msg or (adjusted_score >= s_min and rr < s_min_rr):
+            bottleneck = f"総合{adjusted_score:.1f}点はS水準だがRR比 1:{rr:.2f}(<{s_min_rr:.1f})のためA制限"
+        else:
+            gap = max(0.1, round(s_min - adjusted_score, 1))
+            weak_txt = f"{weak_name}({weak_pts:.0f}/{weak_max:.0f}: {weak_reason})"
+            if penalty_notes:
+                bottleneck = f"S基準({s_min:.0f}点)まであと{gap:.1f}点（減点{'・'.join(penalty_notes)}、{weak_txt}が伸び悩み）"
+            else:
+                bottleneck = f"S基準({s_min:.0f}点)まであと{gap:.1f}点（{weak_txt}が伸び悩み）"
+        rank_summary = f"【Aの理由】{strength_part}が良好。一方、{bottleneck}。"
+    else:
+        if guard_notes:
+            rank_summary = f"【{adjusted_rank}の理由】{guard_notes[-1]}（基本{base_score:.0f}点 / 補正{option_bonus:+.0f}pt）。"
+        elif penalty_notes:
+            rank_summary = f"【{adjusted_rank}の理由】{'・'.join(penalty_notes)}と{weak_name}({weak_pts:.0f}/{weak_max:.0f})の弱さが重荷。"
+        else:
+            rank_summary = f"【{adjusted_rank}の理由】{weak_name}({weak_reason})や{weak2_name}が弱く上位基準未達。"
+
+    return pillar_reasons, rank_summary
+
+
 def score_stock_bar(
     row: Any,
     prev_row: Any | None,
@@ -382,6 +598,7 @@ def score_stock_bar(
 
     dow_prefix = "dow_s" if h_key == "short" else "dow_m"
     dow_dt_warn = bool(getattr(row, f"{dow_prefix}_double_top_warn", False))
+    dow_hs_warn = bool(getattr(row, f"{dow_prefix}_head_shoulders_warn", False))
     dow_db_bo = bool(getattr(row, f"{dow_prefix}_double_bottom_bo", False))
 
     bonus_notes: list[str] = []
@@ -416,9 +633,12 @@ def score_stock_bar(
     if bool(getattr(row, "cdl_shooting_star", False)):
         penalties += ss_pen
         penalty_notes.append(f"長上ヒゲ警戒(-{ss_pen:.0f})")
-    if dow_dt_warn and dt_pen > 0:
+    if (dow_dt_warn or dow_hs_warn) and dt_pen > 0:
         penalties += dt_pen
-        penalty_notes.append(f"ダブルトップ警戒(-{dt_pen:g})")
+        if dow_hs_warn:
+            penalty_notes.append(f"三尊警戒(-{dt_pen:g})")
+        else:
+            penalty_notes.append(f"ダブルトップ警戒(-{dt_pen:g})")
 
     # 流動性足切りチェック (日本株)
     min_liq = float(params.get("liquidity", {}).get("min_avg_turnover_5d_jpy", 100_000_000))
@@ -480,6 +700,56 @@ def score_stock_bar(
     thin_liq_jpy = float(params.get("liquidity", {}).get("thin_liquidity_jpy", 500_000_000))
     is_thin_liquidity = asset_type in ("JP_EQUITY", "JP_ETF_ETN") and avg_to_5d < thin_liq_jpy
 
+    pillar_reasons, rank_summary = _build_pillar_reasons_and_summary(
+        h_key=h_key,
+        style_tag=style_tag,
+        d_trend=d_trend,
+        d_bo=d_bo,
+        high_20d_prev=high_20d_prev,
+        close=close,
+        open_p=open_p,
+        dist_sl1=dist_sl1,
+        dist_sh1=dist_sh1,
+        higher_short_low=higher_short_low,
+        ma5=ma5,
+        ma25=ma25,
+        ma75=ma75,
+        ma200=ma200,
+        prev_close=prev_close,
+        prev_ma25=prev_ma25,
+        ma25_slope=ma25_slope,
+        dev_ma25=dev_ma25,
+        overheat_dev=overheat_dev,
+        bb_z=bb_z,
+        prev_bb_z=prev_bb_z,
+        bb_pct_rank=bb_pct_rank,
+        atr_pct=atr_pct,
+        rsi14=rsi14,
+        is_bull=is_bull,
+        vol_ratio=vol_ratio,
+        up_down_vol=up_down_vol,
+        rs_20d=rs_20d,
+        dow_pts=dow_pts,
+        w_dow=w_dow,
+        ma_pts=ma_pts,
+        w_ma=w_ma,
+        bb_pts=bb_pts,
+        w_bb=w_bb,
+        vol_pts=vol_pts,
+        w_vol=w_vol,
+        base_score=base_score,
+        option_bonus=option_bonus,
+        adjusted_score=adjusted_score,
+        adjusted_rank=adjusted_rank,
+        rr=tp_sl["risk_reward_ratio"],
+        bonus_notes=bonus_notes,
+        penalty_notes=penalty_notes,
+        hw_cap_msg=hw_cap_msg,
+        adj_rr_cap_msg=adj_rr_cap_msg,
+        guard_notes=guard_notes,
+        params=params,
+    )
+
     details = {
         "pillars": {
             "dow": dow_pts,
@@ -493,6 +763,8 @@ def score_stock_bar(
             "volume": vol_pts,
             "volume_max": w_vol,
         },
+        "pillar_reasons": pillar_reasons,
+        "rank_summary": rank_summary,
         "metrics": {
             "rsi14": round(rsi14, 1),
             "dev_ma25_pct": round(dev_ma25, 2),
@@ -514,6 +786,7 @@ def score_stock_bar(
         "pattern_bonus": pattern_bonus,
         "bonuses": bonus_notes,
         "dow_double_top_warn": dow_dt_warn,
+        "dow_head_shoulders_warn": dow_hs_warn,
         "dow_double_bottom_bo": dow_db_bo,
         "penalties": penalty_notes,
         "rr_guardrail_note": " / ".join(guard_notes) if guard_notes else None,

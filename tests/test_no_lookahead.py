@@ -61,9 +61,9 @@ def test_strict_no_lookahead_prefix_invariance():
         "ma5", "ma25", "ma75", "bb_mid", "bb_std", "bb_z", "bb_width_pct_rank",
         "atr14", "rsi14", "vol_ratio_20", "up_down_vol_ratio_20",
         "dow_s_sh1", "dow_s_sl1", "dow_s_trend", "dow_s_breakout",
-        "dow_s_double_top_warn", "dow_s_double_bottom_bo",
+        "dow_s_double_top_warn", "dow_s_head_shoulders_warn", "dow_s_double_bottom_bo",
         "dow_m_sh1", "dow_m_sl1", "dow_m_trend",
-        "dow_m_double_top_warn", "dow_m_double_bottom_bo",
+        "dow_m_double_top_warn", "dow_m_head_shoulders_warn", "dow_m_double_bottom_bo",
         "cdl_hammer", "cdl_engulfing", "cdl_falling_knife", "rs_20d_vs_topix",
     ]
 
@@ -468,3 +468,138 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "cr-btn" not in html
     assert "TP/SL・BB±2σ全体" in html
     assert "テクニカル4本柱内訳" in html
+    assert "md-summary" in html
+    assert "rank_summary" in html
+
+
+def test_v121_head_shoulders_and_rank_summary() -> None:
+    """三尊警戒の二重減点防止、自動総評(Sの決め手/Aの理由)、および通知文出力を検証."""
+    from src.reporting.notifier import build_push_summary_text
+
+    params, _, _, _ = load_all_configs()
+
+    def _row(**overrides) -> pd.Series:
+        base = {
+            "date": "2026-12-18",
+            "open": 1000.0,
+            "high": 1030.0,
+            "low": 998.0,
+            "close": 1028.0,
+            "atr14": 25.0,
+            "ma5": 1012.0,
+            "ma25": 990.0,
+            "ma75": 950.0,
+            "ma200": 900.0,
+            "ma5_slope": 0.005,
+            "ma25_slope": 0.004,
+            "ma75_slope": 0.002,
+            "dev_ma25_pct": 3.8,
+            "bb_mid": 995.0,
+            "bb_upper2": 1060.0,
+            "bb_z": 1.4,
+            "bb_width_pct_rank": 35.0,
+            "rsi14": 58.0,
+            "vol_ratio_20": 1.55,
+            "up_down_vol_ratio_20": 1.5,
+            "turnover_ratio_5_25": 1.35,
+            "rs_20d_vs_topix": 5.0,
+            "avg_turnover_5d": 1_500_000_000.0,
+            "high_20d_prev": 1020.0,
+            "dow_s_trend": "UPTREND",
+            "dow_m_trend": "UPTREND",
+            "dow_s_breakout": True,
+            "dow_s_sh1": 1018.0,
+            "dow_s_sl1": 970.0,
+            "dow_s_sl2": 930.0,
+            "dow_m_sh1": 1150.0,
+            "dow_m_sl1": 940.0,
+            "dow_m_sl2": 900.0,
+            "dow_s_dist_sl1_atr": 2.3,
+            "dow_s_dist_sh1_atr": -0.4,
+            "dow_m_dist_sl1_atr": 3.5,
+            "dow_m_dist_sh1_atr": 4.9,
+            "dow_s_double_top_warn": False,
+            "dow_s_head_shoulders_warn": False,
+            "dow_s_double_bottom_bo": False,
+            "dow_m_double_top_warn": False,
+            "dow_m_head_shoulders_warn": False,
+            "dow_m_double_bottom_bo": False,
+            "cdl_hammer": False,
+            "cdl_weekly_hammer": False,
+            "cdl_engulfing": True,
+            "cdl_weekly_engulfing": False,
+            "cdl_falling_knife": False,
+            "cdl_shooting_star": False,
+            "cdl_label": "陽の包み足",
+        }
+        base.update(overrides)
+        return pd.Series(base)
+
+    prev = _row(close=1005.0, ma5=1006.0, ma25=988.0, bb_z=0.5)
+    reg_bull = {"regime_bonus": 3.0, "regime_label": "強気", "reasons": []}
+
+    # 1. Strong S-rank produces 【Sの決め手】 + all 4 pillar_reasons
+    sc_s = score_stock_bar(_row(), prev, "SHORT", params, sector_flow_score=75.0, regime_info=reg_bull)
+    assert sc_s["adjusted_rank"] == "S"
+    det_s = sc_s["indicator_details"]
+    assert "【Sの決め手】" in det_s["rank_summary"]
+    assert set(det_s["pillar_reasons"].keys()) == {"dow", "ma", "bb", "volume"}
+
+    # 2. Both double_top_warn and head_shoulders_warn True -> single -6.0 penalty labeled 三尊警戒(-6)
+    sc_plain_nopen = score_stock_bar(_row(cdl_engulfing=False), prev, "SHORT", params, sector_flow_score=75.0, regime_info=reg_bull)
+    sc_hs = score_stock_bar(
+        _row(cdl_engulfing=False, dow_s_double_top_warn=True, dow_s_head_shoulders_warn=True),
+        prev, "SHORT", params, sector_flow_score=75.0, regime_info=reg_bull,
+    )
+    assert any(p == "三尊警戒(-6)" for p in sc_hs["indicator_details"]["penalties"])
+    assert not any("ダブルトップ警戒" in p for p in sc_hs["indicator_details"]["penalties"])
+    assert sc_hs["base_score"] == pytest.approx(max(0.0, sc_plain_nopen["base_score"] - 6.0), abs=0.2)
+
+    # 3a. RR guardrail caps DIP_BUY S -> A and rank_summary explains RR bottleneck
+    sc_a_rr = score_stock_bar(
+        _row(
+            dow_s_breakout=False, dow_s_sh1=1120.0, dow_s_dist_sh1_atr=3.68,
+            bb_upper2=1150.0, high_20d_prev=1120.0, bb_z=0.5, dev_ma25_pct=1.0,
+        ),
+        prev, "SHORT", params, sector_flow_score=65.0, regime_info=reg_bull,
+    )
+    assert sc_a_rr["style_tag"] == "DIP_BUY"
+    assert sc_a_rr["adjusted_rank"] == "A"
+    assert "RR比" in sc_a_rr["indicator_details"]["rank_summary"]
+
+    # 3b. Headwind caps DIP_BUY S -> A (when RR >= 1.5) and rank_summary explains 逆風
+    reg_bear = {"regime_bonus": -2.0, "regime_label": "弱気", "reasons": []}
+    sc_a = score_stock_bar(
+        _row(
+            dow_s_breakout=False, dow_s_sh1=1145.0, dow_s_dist_sh1_atr=4.68,
+            bb_upper2=1160.0, high_20d_prev=1145.0, bb_z=0.5, dev_ma25_pct=1.0,
+        ),
+        prev, "SHORT", params, sector_flow_score=65.0, regime_info=reg_bear,
+    )
+    assert sc_a["style_tag"] == "DIP_BUY"
+    assert sc_a["adjusted_rank"] == "A"
+    assert "【Aの理由】" in sc_a["indicator_details"]["rank_summary"]
+    assert "逆風" in sc_a["indicator_details"]["rank_summary"]
+
+    # 4. Push notification includes └ rank_summary
+    txt = build_push_summary_text(
+        as_of_date="2026-12-18",
+        regime_info=reg_bull,
+        emerging_themes=[],
+        top_themes=[],
+        top_signals_short=[{
+            "code": "7203.T",
+            "stock_name": "トヨタ",
+            "is_watchlist": True,
+            "base_rank": "S",
+            "adjusted_rank": "S",
+            "base_score": sc_s["base_score"],
+            "option_bonus": sc_s["option_bonus"],
+            "style_label": sc_s["style_label"],
+            "risk_reward_ratio": sc_s["risk_reward_ratio"],
+            "rakuten_order_type": "IFD（トレイリング）注文",
+            "rank_summary": det_s["rank_summary"],
+        }],
+        top_signals_mid=[],
+    )
+    assert f"└ {det_s['rank_summary']}" in txt

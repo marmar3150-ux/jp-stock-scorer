@@ -701,6 +701,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
 
       <!-- Score Summary Header -->
       <div id="md-score-banner" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+      <div id="md-summary" class="hidden p-2.5 rounded-xl bg-[var(--accent)]/40 border border-[var(--primary)]/30 text-xs leading-relaxed"></div>
 
       <!-- Candlestick + TP/SL Canvas -->
       <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-xl p-2 space-y-1.5">
@@ -770,6 +771,8 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       NEUTRAL: "中立 (-1〜+4pt未満)",
       HEADWIND: "逆風 (-1pt未満)",
     }};
+
+    const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
     function fmtPrice(val, currency) {{
       if (val === null || val === undefined) return "—";
@@ -950,8 +953,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                 <div class="font-semibold">1 : ${{sc.risk_reward_ratio.toFixed(2)}}</div>
               </div>
             </div>
+            ${{(activeRank === "S" || activeRank === "A" || item.is_watchlist) && sc.details.rank_summary ? `
+            <div class="px-2 py-1.5 rounded-lg bg-[var(--secondary)]/80 border border-[var(--border)] text-[11px] leading-snug text-[var(--foreground)]">
+              ${{esc(sc.details.rank_summary)}}
+            </div>` : ""}}
             <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] gap-2">
-              <span class="truncate">${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}${{sc.details.dow_double_bottom_bo ? ' <span class="text-[var(--success)] font-bold">🚀二番底/逆三尊突破</span>' : ''}}${{sc.details.dow_double_top_warn ? ' <span class="text-[var(--error)] font-bold">⚠️ダブルトップ警戒</span>' : ''}}</span>
+              <span class="truncate">${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}${{sc.details.dow_double_bottom_bo ? ' <span class="text-[var(--success)] font-bold">🚀二番底/逆三尊突破</span>' : ''}}${{sc.details.dow_head_shoulders_warn ? ' <span class="text-[var(--error)] font-bold">⚠️三尊警戒</span>' : (sc.details.dow_double_top_warn ? ' <span class="text-[var(--error)] font-bold">⚠️ダブルトップ警戒</span>' : '')}}</span>
               <span class="font-medium text-[var(--primary)] shrink-0">${{sc.rakuten_order_type}} ▸</span>
             </div>
           </article>
@@ -968,7 +975,6 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     }}
 
     function renderThemesTab() {{
-      const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       const titleEl = document.getElementById("themes-title-count");
       if (titleEl) titleEl.textContent = `カスタム${{(DATA.themes || []).length}}テーマ`;
 
@@ -1187,19 +1193,31 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         </div>
       `;
 
+      const sumEl = document.getElementById("md-summary");
+      if (sumEl) {{
+        const rs = sc.details.rank_summary || "";
+        if (rs) {{
+          sumEl.innerHTML = `<span class="font-bold text-[var(--primary)]">📝 総評：</span>${{esc(rs)}}`;
+          sumEl.classList.remove("hidden");
+        }} else {{
+          sumEl.classList.add("hidden");
+        }}
+      }}
+
       const p = sc.details.pillars || {{}};
+      const pr = sc.details.pillar_reasons || {{}};
       const rows = [
-        ["① ダウ理論・節目構造", p.dow, p.dow_max],
-        ["② 移動平均線構造", p.ma, p.ma_max],
-        ["③ BB・ボラ適性", p.bb, p.bb_max],
+        ["① ダウ理論・節目構造", p.dow, p.dow_max, pr.dow || ""],
+        ["② 移動平均線構造", p.ma, p.ma_max, pr.ma || ""],
+        ["③ BB・ボラ適性", p.bb, p.bb_max, pr.bb || ""],
       ];
       if (Number(p.candlestick_max || 0) > 0) {{
-        rows.push(["④ 酒田五法・ローソク足", p.candlestick, p.candlestick_max]);
-        rows.push(["⑤ 出来高・売買代金需給", p.volume, p.volume_max]);
+        rows.push(["④ 酒田五法・ローソク足", p.candlestick, p.candlestick_max, ""]);
+        rows.push(["⑤ 出来高・売買代金需給", p.volume, p.volume_max, pr.volume || ""]);
       }} else {{
-        rows.push(["④ 出来高・売買代金需給", p.volume, p.volume_max]);
+        rows.push(["④ 出来高・売買代金需給", p.volume, p.volume_max, pr.volume || ""]);
       }}
-      document.getElementById("md-pillars").innerHTML = rows.map(([label, val, maxv]) => {{
+      document.getElementById("md-pillars").innerHTML = rows.map(([label, val, maxv, reason]) => {{
         const pct = maxv > 0 ? Math.min(100, (val / maxv) * 100) : 0;
         return `
           <div class="space-y-0.5 tabular-nums">
@@ -1210,6 +1228,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <div class="w-full h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
               <div class="h-full bg-[var(--primary)]" style="width: ${{pct}}%"></div>
             </div>
+            ${{reason ? `<div class="text-[11px] text-[var(--muted-foreground)] leading-snug">${{esc(reason)}}</div>` : ""}}
           </div>
         `;
       }}).join("");

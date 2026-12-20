@@ -66,6 +66,8 @@ def build_push_summary_text(
                 f"基本{s['base_score']:.0f}(補正{s['option_bonus']:+.0f}) | "
                 f"{s['style_label']} | RR {s['risk_reward_ratio']:.2f} | {s['rakuten_order_type']}"
             )
+            if s.get("rank_summary"):
+                lines.append(f"  └ {s['rank_summary']}")
     else:
         lines.append("・該当なし（地合い・逆風制限により見送り推奨）")
 
@@ -81,6 +83,8 @@ def build_push_summary_text(
                 f"基本{s['base_score']:.0f}(補正{s['option_bonus']:+.0f}) | "
                 f"{s['style_label']} | RR {s['risk_reward_ratio']:.2f}"
             )
+            if s.get("rank_summary"):
+                lines.append(f"  └ {s['rank_summary']}")
     else:
         lines.append("・該当なし（地合い・逆風制限により見送り推奨）")
 
