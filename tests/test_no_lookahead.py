@@ -472,6 +472,13 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "rank_summary" in html
     assert "かんたん用語ミニ辞典" in html
     assert "プロフィットファクター" in html
+    assert "tab-portfolio" in html
+    assert "pf-sell-actions" in html
+    assert "pf-buy-actions" in html
+    assert "md-pf-box" in html
+    assert "jp_stock_scorer_pf_v1" in html
+    assert "calcRecommendedSize" in html
+    assert "evalPortfolioAdjustment" in html
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:

@@ -414,6 +414,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       <button data-tab="signals" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
         シグナル &amp; ★お気に入り
       </button>
+      <button data-tab="portfolio" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
+        💼 仮想PF・推奨売買<span id="pf-tab-badge" class="hidden ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-red-500 text-white"></span>
+      </button>
       <button data-tab="themes" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
         旬テーマ・資金流
       </button>
@@ -469,6 +472,125 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
 
       <!-- Signals Card List (Mobile-friendly) -->
       <div id="signals-list" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+    </section>
+
+    <!-- TAB 1.5: Virtual Portfolio & Algorithmic Buy/Sell Actions (localStorage-only, 100% private) -->
+    <section id="tab-portfolio" class="tab-panel hidden space-y-3">
+      <!-- Privacy Notice & KPI Summary -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold">💼 仮想ポートフォリオ ＆ 資金管理シミュレーション</h2>
+            <p class="text-[11px] text-[var(--muted-foreground)]">🔒 データはこのスマホ/PCのブラウザ内（localStorage）だけに保存され、GitHubや他人には一切公開されません。</p>
+          </div>
+          <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary)] border border-[var(--border)]">
+            <button id="pfhz-short" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">短期基準</button>
+            <button id="pfhz-mid" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">中期基準</button>
+          </div>
+        </div>
+        <div id="pf-summary-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs tabular-nums"></div>
+        <div id="pf-brake-banner" class="hidden p-2.5 rounded-lg border text-xs leading-snug"></div>
+      </div>
+
+      <!-- Algorithmic Recommended Actions: SELL / SL & BUY -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">🔴 保有銘柄の推奨「売り / SL調整」</h3>
+            <span id="pf-sell-count" class="text-xs text-[var(--muted-foreground)] tabular-nums">0件</span>
+          </div>
+          <div id="pf-sell-actions" class="space-y-2 text-xs"></div>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-sm font-bold">🟢 新規「買い」候補 TOP5（推奨株数・ブレーキ反映）</h3>
+            <span class="text-[11px] text-[var(--muted-foreground)]">1R固定リスク計算</span>
+          </div>
+          <div id="pf-buy-actions" class="space-y-2 text-xs"></div>
+        </div>
+      </div>
+
+      <!-- Open Positions & Quick Virtual Buy Form -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h3 class="text-sm font-bold">📦 仮想保有ポジション管理 ＆ クイック仮想買い</h3>
+          <span class="text-[11px] text-[var(--muted-foreground)]">各銘柄カードの「詳細」画面からも1タップ登録できます</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-xs items-end">
+          <div class="sm:col-span-5">
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">銘柄を選択</label>
+            <select id="pf-quick-code" class="w-full px-2 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs"></select>
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">株数</label>
+            <input id="pf-quick-shares" type="number" min="1" step="1" value="100" class="w-full px-2 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs tabular-nums" />
+          </div>
+          <div class="sm:col-span-3">
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">買付単価（円 / USD）</label>
+            <input id="pf-quick-price" type="number" min="0.01" step="any" class="w-full px-2 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs tabular-nums" />
+          </div>
+          <div class="sm:col-span-2">
+            <button id="pf-quick-buy-btn" type="button" class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-bold text-xs hover:opacity-90">＋仮想買い記録</button>
+          </div>
+        </div>
+        <div id="pf-quick-note" class="text-[11px] text-[var(--muted-foreground)]"></div>
+        <div id="pf-positions-list" class="space-y-2 text-xs"></div>
+      </div>
+
+      <!-- Closed Virtual Trades History -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h3 class="text-sm font-bold">📜 仮想決済履歴 ＆ 成績</h3>
+          <span id="pf-history-stats" class="text-xs text-[var(--muted-foreground)] tabular-nums"></span>
+        </div>
+        <div id="pf-history-list" class="overflow-x-auto text-xs"></div>
+      </div>
+
+      <!-- Portfolio Rules & Settings -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h3 class="text-sm font-bold">⚙️ 資金管理ルール設定（ブラウザ内保存）</h3>
+          <span id="pf-settings-msg" class="text-[11px] text-[var(--success)] font-semibold"></span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div>
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">初期総資金（円）</label>
+            <input id="pf-set-capital" type="number" min="10000" step="10000" class="w-full px-2 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] tabular-nums" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">1回許容損失（%）</label>
+            <input id="pf-set-risk" type="number" min="0.2" max="10" step="0.1" class="w-full px-2 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] tabular-nums" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">1銘柄上限（%）</label>
+            <input id="pf-set-maxpos" type="number" min="5" max="100" step="5" class="w-full px-2 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] tabular-nums" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">総リスク上限 Heat（%）</label>
+            <input id="pf-set-maxheat" type="number" min="1" max="30" step="0.5" class="w-full px-2 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] tabular-nums" />
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+          <label class="flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="pf-set-brake" type="checkbox" class="accent-[var(--primary)] w-3.5 h-3.5" />
+            <span>残高×地合いブレーキを有効にする（余力不足・弱気地合い・同一テーマ重複時に新規買い自動減点）</span>
+          </label>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="pf-save-settings-btn" type="button" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-bold">設定を保存</button>
+            <button id="pf-export-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] font-medium">JSON書出</button>
+            <button id="pf-import-toggle-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] font-medium">JSON読込</button>
+            <button id="pf-reset-btn" type="button" class="px-2.5 py-1.5 rounded-lg border border-red-500/40 text-[var(--error)] font-medium">リセット</button>
+          </div>
+        </div>
+        <div id="pf-import-box" class="hidden space-y-1.5 pt-1">
+          <textarea id="pf-import-text" rows="3" placeholder="書き出した仮想ポートフォリオのJSONを貼り付けてください" class="w-full p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-[11px] font-mono"></textarea>
+          <div class="flex items-center gap-2">
+            <button id="pf-import-apply-btn" type="button" class="px-3 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold">読み込んで反映</button>
+            <span id="pf-import-msg" class="text-[11px] text-[var(--muted-foreground)]"></span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 2: Hot Themes & Sector Flows -->
@@ -780,6 +902,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <span id="md-order-type" class="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--primary)] font-bold"></span>
           </div>
           <div id="md-order-body" class="space-y-1.5 tabular-nums"></div>
+          <div id="md-pf-box" class="pt-2 mt-2 border-t border-[var(--border)] space-y-1.5"></div>
         </div>
       </div>
     </div>
@@ -835,6 +958,654 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     function pctClass(val) {{
       if (val === null || val === undefined) return "text-[var(--muted-foreground)]";
       return Number(val) >= 0 ? "text-[var(--success)]" : "text-[var(--error)]";
+    }}
+
+    // =========================================================================
+    // Option A: Virtual Portfolio Simulator & Algorithmic Buy/Sell Engine
+    // (100% client-side localStorage, zero server/GitHub exposure)
+    // =========================================================================
+    const PF_STORAGE_KEY = "jp_stock_scorer_pf_v1";
+    const DEFAULT_PF = {{
+      settings: {{
+        initial_capital: 1000000,
+        risk_per_trade_pct: 1.5,
+        max_single_pct: 25,
+        max_heat_pct: 6.0,
+        use_brake: true,
+      }},
+      positions: [],
+      closed_trades: [],
+    }};
+    window._pfMem = null;
+
+    function loadPortfolio() {{
+      try {{
+        const raw = window.localStorage.getItem(PF_STORAGE_KEY);
+        if (raw) {{
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === "object") {{
+            return {{
+              settings: Object.assign({{}}, DEFAULT_PF.settings, obj.settings || {{}}),
+              positions: Array.isArray(obj.positions) ? obj.positions : [],
+              closed_trades: Array.isArray(obj.closed_trades) ? obj.closed_trades : [],
+            }};
+          }}
+        }}
+      }} catch (e) {{
+        if (window._pfMem) return window._pfMem;
+      }}
+      if (!window._pfMem) window._pfMem = JSON.parse(JSON.stringify(DEFAULT_PF));
+      return window._pfMem;
+    }}
+
+    function savePortfolio(pf) {{
+      window._pfMem = pf;
+      try {{
+        window.localStorage.setItem(PF_STORAGE_KEY, JSON.stringify(pf));
+      }} catch (e) {{}}
+    }}
+
+    function getUsdJpyRate() {{
+      const m = (DATA.macro || []).find(x => x.code === "JPY=X" || (x.name || "").includes("ドル円"));
+      return (m && Number(m.close) > 50) ? Number(m.close) : 155.0;
+    }}
+
+    function fmtJpy(val) {{
+      if (val === null || val === undefined || !isFinite(Number(val))) return "—";
+      return Math.round(Number(val)).toLocaleString("ja-JP") + "円";
+    }}
+
+    function calcDaysBetween(d1, d2) {{
+      if (!d1 || !d2) return 0;
+      const t1 = Date.parse(d1);
+      const t2 = Date.parse(d2);
+      if (!isFinite(t1) || !isFinite(t2)) return 0;
+      return Math.max(0, Math.floor((t2 - t1) / 86400000));
+    }}
+
+    function evaluateSellAlert(pos, item, sc, curPx, pnlPct, daysHeld) {{
+      const asOf = (DATA.meta && DATA.meta.as_of_date) || "";
+      const isSameDayEntry = pos.entry_date === asOf;
+      const lastBar = (item && item.bars && item.bars.length) ? item.bars[item.bars.length - 1] : null;
+      const barLow = (!isSameDayEntry && lastBar && lastBar.l != null) ? Number(lastBar.l) : curPx;
+      const barHigh = (!isSameDayEntry && lastBar && lastBar.h != null) ? Number(lastBar.h) : curPx;
+      const tp = Number(pos.tp_price || 0);
+      const sl = Number(pos.sl_price || 0);
+
+      if (sl > 0 && (curPx <= sl || barLow <= sl)) {{
+        return {{ code: "SL_HIT", severity: 5, badge: "🚨 損切り到達・撤退推奨", cls: "bg-red-500/15 text-[var(--error)] border-red-500/40", note: `現在値/安値がSL(${{fmtPrice(sl, pos.currency)}})に到達` }};
+      }}
+      if (tp > 0 && (curPx >= tp || barHigh >= tp)) {{
+        return {{ code: "TP_HIT", severity: 4, badge: "🎯 利確到達・売り推奨", cls: "bg-emerald-500/15 text-[var(--success)] border-emerald-500/40", note: `現在値/高値がTP(${{fmtPrice(tp, pos.currency)}})に到達` }};
+      }}
+      if (pos.horizon === "mid" && !pos.breakeven_locked && pnlPct >= 4.5) {{
+        const bePx = Math.round(pos.entry_price * 1.002 * 10) / 10;
+        return {{ code: "BE_LOCK", severity: 3, badge: "🔒 建値ロック発動・SL引上げ推奨", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40", note: `含み益${{fmtPct(pnlPct)}}達成。SLを建値+0.2%(${{fmtPrice(bePx, pos.currency)}})へ引上げ推奨` }};
+      }}
+      if (sc && sc.details) {{
+        const cdl = sc.details.cdl_label || "";
+        const regB = Number((DATA.meta && DATA.meta.regime && DATA.meta.regime.regime_bonus) || 0);
+        const badReasons = [];
+        if (cdl.includes("大陰線安値引け")) badReasons.push("大陰線安値引け");
+        if (sc.details.dow_head_shoulders_warn) badReasons.push("三尊警戒");
+        else if (sc.details.dow_double_top_warn) badReasons.push("ダブルトップ警戒");
+        if (sc.details.dow_trend === "DOWNTREND") badReasons.push("ダウ下降転換");
+        if (sc.adjusted_rank === "C" && regB < 0) badReasons.push("弱気地合い×実践C");
+        if (badReasons.length) {{
+          return {{ code: "CHART_WARN", severity: 2, badge: "⚠️ チャート悪化・縮小/手仕舞い検討", cls: "bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/40", note: badReasons.join("・") }};
+        }}
+      }}
+      const maxCalDays = pos.horizon === "mid" ? 42 : 14;
+      if (daysHeld >= maxCalDays) {{
+        return {{ code: "TIME_EXIT", severity: 1, badge: "⏱️ 保有期間超過・入替検討", cls: "bg-[var(--secondary)] text-[var(--foreground)] border-[var(--border)]", note: `保有${{daysHeld}}日経過(目安${{maxCalDays}}日)。資金効率見直し検討` }};
+      }}
+      const toTp = (tp > 0 && curPx > 0) ? ((tp / curPx - 1) * 100) : null;
+      const toSl = (sl > 0 && curPx > 0) ? ((sl / curPx - 1) * 100) : null;
+      return {{ code: "HOLD", severity: 0, badge: "✅ 保有継続", cls: "bg-[var(--secondary)] text-[var(--muted-foreground)] border-[var(--border)]", note: `TPまで${{toTp !== null ? fmtPct(toTp) : "—"}} ／ SLまで${{toSl !== null ? fmtPct(toSl) : "—"}}` }};
+    }}
+
+    function computePortfolioMetrics(pf) {{
+      const fx = getUsdJpyRate();
+      const s = pf.settings || DEFAULT_PF.settings;
+      const asOf = (DATA.meta && DATA.meta.as_of_date) || "";
+      const sigMap = new Map((DATA.signals || []).map(x => [x.code, x]));
+      const realizedPnlJpy = (pf.closed_trades || []).reduce((acc, t) => acc + Number(t.pnl_jpy || 0), 0);
+      let investedCostJpy = 0;
+      let investedMarketJpy = 0;
+      let currentHeatJpy = 0;
+      const heldCodes = new Set();
+      const heldThemes = new Map();
+
+      const positions = (pf.positions || []).map(pos => {{
+        const item = sigMap.get(pos.code) || null;
+        const sc = item ? (item[pos.horizon] || item.short || item.mid) : null;
+        const rate = pos.currency === "USD" ? fx : 1.0;
+        const curPx = item ? Number(item.close) : Number(pos.entry_price);
+        const costJpy = Number(pos.entry_price) * Number(pos.shares) * rate;
+        const mktJpy = curPx * Number(pos.shares) * rate;
+        const pnlJpy = mktJpy - costJpy;
+        const pnlPct = pos.entry_price > 0 ? ((curPx / pos.entry_price - 1) * 100) : 0;
+        const slRiskPerShare = Math.max(0, Number(pos.entry_price) - Number(pos.sl_price || 0));
+        const heatJpy = slRiskPerShare * Number(pos.shares) * rate;
+        const daysHeld = calcDaysBetween(pos.entry_date, asOf);
+        const sellAlert = evaluateSellAlert(pos, item, sc, curPx, pnlPct, daysHeld);
+
+        investedCostJpy += costJpy;
+        investedMarketJpy += mktJpy;
+        currentHeatJpy += heatJpy;
+        heldCodes.add(pos.code);
+        const themes = (item && item.themes) ? item.themes : (pos.themes || []);
+        themes.forEach(th => {{ if (!heldThemes.has(th)) heldThemes.set(th, pos.code); }});
+
+        return Object.assign({{}}, pos, {{
+          name: item ? item.name : (pos.name || pos.code),
+          curPx,
+          costJpy,
+          mktJpy,
+          pnlJpy,
+          pnlPct,
+          heatJpy,
+          daysHeld,
+          sellAlert,
+        }});
+      }});
+
+      const unrealizedPnlJpy = investedMarketJpy - investedCostJpy;
+      const cashJpy = Number(s.initial_capital) + realizedPnlJpy - investedCostJpy;
+      const totalEquityJpy = Math.max(1, cashJpy + investedMarketJpy);
+      const investedPct = (investedMarketJpy / totalEquityJpy) * 100;
+      const cashPct = (cashJpy / totalEquityJpy) * 100;
+      const heatPct = (currentHeatJpy / totalEquityJpy) * 100;
+      const urgentCount = positions.filter(p => p.sellAlert.severity >= 2).length;
+
+      return {{
+        settings: s,
+        fx,
+        positions,
+        realizedPnlJpy,
+        investedCostJpy,
+        investedMarketJpy,
+        unrealizedPnlJpy,
+        cashJpy,
+        totalEquityJpy,
+        investedPct,
+        cashPct,
+        currentHeatJpy,
+        heatPct,
+        heldCodes,
+        heldThemes,
+        urgentCount,
+      }};
+    }}
+
+    function evalPortfolioAdjustment(item, sc, pfM) {{
+      const s = pfM.settings;
+      const reg = Number((DATA.meta && DATA.meta.regime && DATA.meta.regime.regime_bonus) || 0);
+      const order = {{ S: 3, A: 2, B: 1, C: 0 }};
+      const baseAdjScore = Number(sc.adjusted_score || 0);
+      const baseAdjRank = sc.adjusted_rank || sc.base_rank || "C";
+      let penalty = 0;
+      let reasons = [];
+      let blocked = false;
+      let capRank = baseAdjRank;
+      let brakeLevel = "none";
+
+      if (s.use_brake) {{
+        if (reg <= -2.0 && pfM.investedPct >= 30) {{
+          penalty += 8;
+          reasons.push(`地合い弱気×投資比率${{pfM.investedPct.toFixed(0)}}%: 新規リスク抑制(-8pt)`);
+          brakeLevel = "warn";
+        }} else if (reg <= 0.0 && pfM.investedPct >= 50) {{
+          penalty += 6;
+          reasons.push(`地合い中立以下×余力低下: キャッシュ温存(-6pt)`);
+          brakeLevel = "warn";
+        }} else if (pfM.investedPct >= 75) {{
+          penalty += 5;
+          reasons.push(`現金余力25%未満: 買付枠逼迫(-5pt)`);
+          brakeLevel = "warn";
+        }}
+
+        if (pfM.heatPct >= Number(s.max_heat_pct)) {{
+          penalty += 12;
+          reasons.push(`総リスク上限(${{s.max_heat_pct}}%)到達: 新規見送り推奨(-12pt)`);
+          blocked = true;
+          brakeLevel = "block";
+          if (order[capRank] > order.B) capRank = "B";
+        }}
+
+        const overlapTheme = (item.themes || []).find(th => pfM.heldThemes.has(th) && pfM.heldThemes.get(th) !== item.code);
+        if (overlapTheme) {{
+          penalty += 3;
+          reasons.push(`同一テーマ「${{overlapTheme}}」保有中(-3pt)`);
+          if (brakeLevel === "none") brakeLevel = "info";
+        }}
+      }}
+
+      const pfScore = Math.max(0, Math.min(100, baseAdjScore - penalty));
+      let pfRank = pfScore >= 78 ? "S" : pfScore >= 66 ? "A" : pfScore >= 52 ? "B" : "C";
+      if (order[pfRank] > order[capRank]) pfRank = capRank;
+      return {{ penalty, reasons, pfScore, pfRank, blocked, brakeLevel }};
+    }}
+
+    function calcRecommendedSize(item, sc, pfM) {{
+      const s = pfM.settings;
+      const fx = item.currency === "USD" ? pfM.fx : 1.0;
+      const close = Number(item.close || 0);
+      const sl = Number(sc.sl_price || 0);
+      if (close <= 0) {{
+        return {{ shares: 0, kabuMini: 0, defaultShares: 1, costJpy: 0, riskJpy: 0, riskPct: 0, label: "価格データなし" }};
+      }}
+      const riskPerShare = Math.max(close - sl, close * 0.005);
+      const reg = Number((DATA.meta && DATA.meta.regime && DATA.meta.regime.regime_bonus) || 0);
+      const regScale = (reg < 0 && s.use_brake) ? 0.7 : 1.0;
+      const riskBudgetJpy = pfM.totalEquityJpy * (Number(s.risk_per_trade_pct) / 100) * regScale;
+      const remHeatJpy = Math.max(0, pfM.totalEquityJpy * (Number(s.max_heat_pct) / 100) - pfM.currentHeatJpy);
+      const effRiskJpy = Math.min(riskBudgetJpy, remHeatJpy);
+      const maxSingleJpy = pfM.totalEquityJpy * (Number(s.max_single_pct) / 100);
+      const effBudgetJpy = Math.min(maxSingleJpy, Math.max(0, pfM.cashJpy));
+
+      if (effRiskJpy <= 0 || effBudgetJpy <= 0) {{
+        return {{ shares: 0, kabuMini: 0, defaultShares: 1, costJpy: 0, riskJpy: 0, riskPct: 0, label: "⚠️ 余力または総リスク枠が上限のため新規0株推奨" }};
+      }}
+
+      const byRisk = effRiskJpy / (riskPerShare * fx);
+      const byCash = effBudgetJpy / (close * fx);
+      const rawShares = Math.floor(Math.min(byRisk, byCash));
+
+      if (item.currency === "USD") {{
+        const costJpy = rawShares * close * fx;
+        const riskJpy = rawShares * riskPerShare * fx;
+        const riskPct = (riskJpy / pfM.totalEquityJpy) * 100;
+        const lbl = rawShares >= 1
+          ? `推奨: ${{rawShares}}株 (約${{fmtJpy(costJpy)}} / SL時 -${{fmtJpy(riskJpy)}}=${{riskPct.toFixed(1)}}%)`
+          : `余力・リスク枠不足（1株 約${{fmtJpy(close * fx)}}）`;
+        return {{ shares: rawShares, kabuMini: rawShares, defaultShares: Math.max(1, rawShares), costJpy, riskJpy, riskPct, label: lbl }};
+      }}
+
+      const lotShares = Math.floor(rawShares / 100) * 100;
+      if (lotShares >= 100) {{
+        const costJpy = lotShares * close;
+        const riskJpy = lotShares * riskPerShare;
+        const riskPct = (riskJpy / pfM.totalEquityJpy) * 100;
+        return {{
+          shares: lotShares,
+          kabuMini: rawShares,
+          defaultShares: lotShares,
+          costJpy,
+          riskJpy,
+          riskPct,
+          label: `推奨: ${{lotShares}}株 (${{fmtJpy(costJpy)}} / SL時 -${{fmtJpy(riskJpy)}}=${{riskPct.toFixed(1)}}%)${{regScale < 1 ? " ※弱気0.7x抑制" : ""}}`,
+        }};
+      }}
+      if (rawShares >= 1) {{
+        const costJpy = rawShares * close;
+        const riskJpy = rawShares * riskPerShare;
+        const riskPct = (riskJpy / pfM.totalEquityJpy) * 100;
+        return {{
+          shares: 0,
+          kabuMini: rawShares,
+          defaultShares: rawShares,
+          costJpy,
+          riskJpy,
+          riskPct,
+          label: `単元超過（かぶミニ目安: ${{rawShares}}株 / 約${{fmtJpy(costJpy)}} / SL時 -${{fmtJpy(riskJpy)}}=${{riskPct.toFixed(1)}}%）`,
+        }};
+      }}
+      return {{ shares: 0, kabuMini: 0, defaultShares: 1, costJpy: 0, riskJpy: 0, riskPct: 0, label: "予算・リスク枠に対して株価が高め（見送り推奨）" }};
+    }}
+
+    function recordVirtualBuy(code, shares, price, horizon) {{
+      const item = (DATA.signals || []).find(x => x.code === code);
+      if (!item) return;
+      const sc = item[horizon] || item.short || item.mid;
+      const pf = loadPortfolio();
+      const pos = {{
+        id: "p_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+        code: item.code,
+        name: item.name,
+        currency: item.currency || "JPY",
+        horizon: horizon || "short",
+        shares: Math.round(shares),
+        entry_price: Number(price),
+        entry_date: (DATA.meta && DATA.meta.as_of_date) || "",
+        tp_price: sc ? Number(sc.tp_price) : 0,
+        sl_price: sc ? Number(sc.sl_price) : 0,
+        style_tag: sc ? sc.style_tag : "",
+        themes: item.themes || [],
+        breakeven_locked: false,
+      }};
+      pf.positions.push(pos);
+      savePortfolio(pf);
+      renderPortfolioTab();
+      renderSignalsTab();
+      if (state.selectedCode === code) openDetail(code);
+    }}
+
+    function recordVirtualSell(posId, exitPrice, reason) {{
+      const pf = loadPortfolio();
+      const idx = pf.positions.findIndex(p => p.id === posId);
+      if (idx < 0) return;
+      const pos = pf.positions[idx];
+      const fx = pos.currency === "USD" ? getUsdJpyRate() : 1.0;
+      const pnlJpy = (Number(exitPrice) - Number(pos.entry_price)) * Number(pos.shares) * fx;
+      const pnlPct = pos.entry_price > 0 ? ((Number(exitPrice) / Number(pos.entry_price) - 1) * 100) : 0;
+      pf.closed_trades.unshift({{
+        id: pos.id,
+        code: pos.code,
+        name: pos.name,
+        currency: pos.currency,
+        horizon: pos.horizon,
+        shares: pos.shares,
+        entry_date: pos.entry_date,
+        entry_price: pos.entry_price,
+        exit_date: (DATA.meta && DATA.meta.as_of_date) || "",
+        exit_price: Number(exitPrice),
+        pnl_jpy: Math.round(pnlJpy),
+        pnl_pct: Number(pnlPct.toFixed(2)),
+        reason: reason || "手動決済",
+      }});
+      pf.positions.splice(idx, 1);
+      savePortfolio(pf);
+      renderPortfolioTab();
+      renderSignalsTab();
+      if (state.selectedCode === pos.code) openDetail(pos.code);
+    }}
+
+    function applyBreakevenLock(posId) {{
+      const pf = loadPortfolio();
+      const pos = pf.positions.find(p => p.id === posId);
+      if (!pos) return;
+      pos.sl_price = pos.currency === "USD"
+        ? Math.round(pos.entry_price * 1.002 * 100) / 100
+        : Math.round(pos.entry_price * 1.002 * 10) / 10;
+      pos.breakeven_locked = true;
+      savePortfolio(pf);
+      renderPortfolioTab();
+      if (state.selectedCode === pos.code) openDetail(pos.code);
+    }}
+
+    function deleteVirtualPosition(posId) {{
+      const pf = loadPortfolio();
+      const target = pf.positions.find(p => p.id === posId);
+      pf.positions = pf.positions.filter(p => p.id !== posId);
+      savePortfolio(pf);
+      renderPortfolioTab();
+      renderSignalsTab();
+      if (target && state.selectedCode === target.code) openDetail(target.code);
+    }}
+
+    function updateQuickBuyPreview() {{
+      const sel = document.getElementById("pf-quick-code");
+      const shEl = document.getElementById("pf-quick-shares");
+      const pxEl = document.getElementById("pf-quick-price");
+      const noteEl = document.getElementById("pf-quick-note");
+      if (!sel || !sel.value) return;
+      const item = (DATA.signals || []).find(x => x.code === sel.value);
+      if (!item) return;
+      const sc = item[state.horizon] || item.short || item.mid;
+      const pfM = computePortfolioMetrics(loadPortfolio());
+      const sz = calcRecommendedSize(item, sc, pfM);
+      if (shEl) shEl.value = sz.defaultShares;
+      if (pxEl) pxEl.value = item.close;
+      if (noteEl) noteEl.textContent = sz.label;
+    }}
+
+    function renderPortfolioTab() {{
+      const pf = loadPortfolio();
+      const pfM = computePortfolioMetrics(pf);
+      const isShort = state.horizon === "short";
+      const sBtn = document.getElementById("pfhz-short");
+      const mBtn = document.getElementById("pfhz-mid");
+      if (sBtn) sBtn.className = `pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold ${{isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+      if (mBtn) mBtn.className = `pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold ${{!isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
+
+      // Update urgent badge on nav tab
+      const tabBadge = document.getElementById("pf-tab-badge");
+      if (tabBadge) {{
+        if (pfM.urgentCount > 0) {{
+          tabBadge.textContent = String(pfM.urgentCount);
+          tabBadge.classList.remove("hidden");
+        }} else {{
+          tabBadge.classList.add("hidden");
+        }}
+      }}
+
+      // Populate settings inputs
+      const scMap = {{
+        "pf-set-capital": pfM.settings.initial_capital,
+        "pf-set-risk": pfM.settings.risk_per_trade_pct,
+        "pf-set-maxpos": pfM.settings.max_single_pct,
+        "pf-set-maxheat": pfM.settings.max_heat_pct,
+      }};
+      Object.entries(scMap).forEach(([id, v]) => {{
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el) el.value = v;
+      }});
+      const brkEl = document.getElementById("pf-set-brake");
+      if (brkEl) brkEl.checked = Boolean(pfM.settings.use_brake);
+
+      // Summary KPI Grid
+      const sg = document.getElementById("pf-summary-grid");
+      if (sg) {{
+        sg.innerHTML = `
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">総資産評価額</div>
+            <div class="text-sm font-extrabold">${{fmtJpy(pfM.totalEquityJpy)}}</div>
+          </div>
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">現金残高 (比率)</div>
+            <div class="text-sm font-bold">${{fmtJpy(pfM.cashJpy)}} <span class="text-[11px] text-[var(--muted-foreground)]">(${{pfM.cashPct.toFixed(0)}}%)</span></div>
+          </div>
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">投資中金額 (比率)</div>
+            <div class="text-sm font-bold">${{fmtJpy(pfM.investedMarketJpy)}} <span class="text-[11px] text-[var(--muted-foreground)]">(${{pfM.investedPct.toFixed(0)}}%)</span></div>
+          </div>
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">評価損益 (含み)</div>
+            <div class="text-sm font-bold ${{pctClass(pfM.unrealizedPnlJpy)}}">${{pfM.unrealizedPnlJpy >= 0 ? "+" : ""}}${{fmtJpy(pfM.unrealizedPnlJpy)}}</div>
+          </div>
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">実現損益 (累計)</div>
+            <div class="text-sm font-bold ${{pctClass(pfM.realizedPnlJpy)}}">${{pfM.realizedPnlJpy >= 0 ? "+" : ""}}${{fmtJpy(pfM.realizedPnlJpy)}}</div>
+          </div>
+          <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+            <div class="text-[11px] text-[var(--muted-foreground)]">総SLリスク (Heat)</div>
+            <div class="text-sm font-bold ${{pfM.heatPct >= pfM.settings.max_heat_pct ? "text-[var(--error)]" : ""}}">${{pfM.heatPct.toFixed(1)}}% <span class="text-[11px] text-[var(--muted-foreground)]">/ ${{pfM.settings.max_heat_pct}}%</span></div>
+          </div>
+        `;
+      }}
+
+      // Brake status banner
+      const bb = document.getElementById("pf-brake-banner");
+      if (bb) {{
+        const reg = Number((DATA.meta && DATA.meta.regime && DATA.meta.regime.regime_bonus) || 0);
+        const regLbl = (DATA.meta && DATA.meta.regime && DATA.meta.regime.regime_label) || "中立";
+        let msg = "";
+        let cls = "";
+        if (!pfM.settings.use_brake) {{
+          cls = "bg-[var(--secondary)] border-[var(--border)] text-[var(--muted-foreground)]";
+          msg = "残高×地合いブレーキはOFFです（客観スコア・ランクのみで表示中）。";
+        }} else if (pfM.heatPct >= pfM.settings.max_heat_pct) {{
+          cls = "bg-red-500/10 border-red-500/40 text-[var(--error)] font-semibold";
+          msg = `🛑 総リスク上限到達（Heat ${{pfM.heatPct.toFixed(1)}}% ≥ ${{pfM.settings.max_heat_pct}}%）：新規買いは-12pt＆見送り推奨です。`;
+        }} else if (reg <= -2.0 && pfM.investedPct >= 30) {{
+          cls = "bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400 font-semibold";
+          msg = `⚠️ 地合い警戒（${{regLbl}} ${{reg.toFixed(1)}}pt）× 投資比率${{pfM.investedPct.toFixed(0)}}%：新規買いは-8pt ＆ 許容リスク0.7倍に自動抑制中。`;
+        }} else if (reg <= 0.0 && pfM.investedPct >= 50) {{
+          cls = "bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400 font-semibold";
+          msg = `⚠️ 地合い中立以下 × 余力低下（投資比率${{pfM.investedPct.toFixed(0)}}%）：新規買いは-6pt（キャッシュ温存優先）。`;
+        }} else if (pfM.investedPct >= 75) {{
+          cls = "bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400 font-semibold";
+          msg = `⚠️ 現金余力25%未満（投資比率${{pfM.investedPct.toFixed(0)}}%）：新規買いは-5pt。`;
+        }} else {{
+          cls = "bg-emerald-500/10 border-emerald-500/30 text-[var(--success)] font-medium";
+          msg = `✅ 資金管理ブレーキ良好（地合い: ${{regLbl}} / 余力 ${{pfM.cashPct.toFixed(0)}}% / 総リスク ${{pfM.heatPct.toFixed(1)}}%）。規定サイズでのエントリー可能。`;
+        }}
+        bb.className = `p-2.5 rounded-lg border text-xs leading-snug ${{cls}}`;
+        bb.textContent = msg;
+      }}
+
+      // 1) Recommended SELL / SL Actions
+      const sellCountEl = document.getElementById("pf-sell-count");
+      if (sellCountEl) sellCountEl.textContent = `${{pfM.positions.length}}件保有（要対応 ${{pfM.urgentCount}}件）`;
+      const sellEl = document.getElementById("pf-sell-actions");
+      if (sellEl) {{
+        if (!pfM.positions.length) {{
+          sellEl.innerHTML = `<div class="p-3 rounded-lg bg-[var(--secondary)] text-[var(--muted-foreground)] text-center">まだ仮想保有銘柄がありません。右の新規買い候補や銘柄詳細モーダルから「＋仮想買い」で追加できます。</div>`;
+        }} else {{
+          const sortedPos = [...pfM.positions].sort((a, b) => b.sellAlert.severity - a.sellAlert.severity);
+          sellEl.innerHTML = sortedPos.map(pos => `
+            <div class="p-2.5 rounded-lg border ${{pos.sellAlert.cls}} space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="font-bold">
+                  <button type="button" onclick="openDetail('${{pos.code}}')" class="underline hover:text-[var(--primary)]">${{esc(pos.code)}} ${{esc(pos.name)}}</button>
+                  <span class="text-[11px] font-normal ml-1">${{pos.shares}}株 / ${{pos.horizon === "mid" ? "中期" : "短期"}}</span>
+                </div>
+                <span class="font-bold tabular-nums ${{pctClass(pos.pnlPct)}}">${{pos.pnlJpy >= 0 ? "+" : ""}}${{fmtJpy(pos.pnlJpy)}} (${{fmtPct(pos.pnlPct)}})</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                <span class="font-bold">${{esc(pos.sellAlert.badge)}}</span>
+                <span class="text-[var(--muted-foreground)]">${{esc(pos.sellAlert.note)}}</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+                ${{pos.sellAlert.code === "BE_LOCK" ? `<button type="button" onclick="applyBreakevenLock('${{pos.id}}')" class="px-2 py-1 rounded bg-[var(--warning)] text-white text-[11px] font-bold">SLを建値へ更新</button>` : ""}}
+                ${{pos.sellAlert.severity >= 2 ? `<button type="button" onclick="recordVirtualSell('${{pos.id}}', ${{pos.curPx}}, '${{esc(pos.sellAlert.code)}}')" class="px-2 py-1 rounded bg-[var(--error)] text-white text-[11px] font-bold">現在値で仮想決済 (${{fmtPrice(pos.curPx, pos.currency)}})</button>` : ""}}
+              </div>
+            </div>
+          `).join("");
+        }}
+      }}
+
+      // 2) Recommended BUY TOP5 (non-held)
+      const buyEl = document.getElementById("pf-buy-actions");
+      if (buyEl) {{
+        const cands = (DATA.signals || [])
+          .filter(item => !pfM.heldCodes.has(item.code) && item[state.horizon])
+          .map(item => {{
+            const sc = item[state.horizon];
+            const adj = evalPortfolioAdjustment(item, sc, pfM);
+            const sz = calcRecommendedSize(item, sc, pfM);
+            return {{ item, sc, adj, sz }};
+          }})
+          .filter(c => ["S", "A"].includes(c.sc.adjusted_rank) || c.adj.pfScore >= 70)
+          .sort((a, b) => b.adj.pfScore - a.adj.pfScore)
+          .slice(0, 5);
+
+        if (!cands.length) {{
+          buyEl.innerHTML = `<div class="p-3 rounded-lg bg-[var(--secondary)] text-[var(--muted-foreground)] text-center">現在、S/A水準の新規買い候補がありません。キャッシュ温存を推奨します。</div>`;
+        }} else {{
+          buyEl.innerHTML = cands.map(c => {{
+            const rkCls = RANK_STYLE[c.adj.pfRank] || RANK_STYLE.C;
+            const penStr = c.adj.penalty > 0 ? `<span class="text-[var(--error)] font-bold">PF-${{c.adj.penalty}}pt</span>` : `<span class="text-[var(--success)] font-medium">ブレーキなし</span>`;
+            return `
+              <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <button type="button" onclick="openDetail('${{c.item.code}}')" class="font-bold underline hover:text-[var(--primary)] truncate">${{c.item.is_watchlist ? "★" : ""}}${{esc(c.item.code)}} ${{esc(c.item.name)}}</button>
+                    <div class="text-[11px] text-[var(--muted-foreground)]">${{esc(c.sc.style_label)}} ｜ RR 1:${{c.sc.risk_reward_ratio.toFixed(2)}} ｜ ${{penStr}}</div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0 tabular-nums">
+                    <div class="text-right text-[11px]">
+                      <div class="text-[var(--muted-foreground)]">客観 ${{c.sc.adjusted_score.toFixed(0)}}</div>
+                      <div class="font-bold">PF ${{c.adj.pfScore.toFixed(0)}}点</div>
+                    </div>
+                    <div class="w-8 h-8 rounded-lg border flex items-center justify-center font-extrabold text-sm ${{rkCls}}">${{c.adj.pfRank}}</div>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                  <span class="font-semibold">${{esc(c.sz.label)}}</span>
+                  <button type="button" ${{c.adj.blocked || c.sz.defaultShares < 1 ? "disabled" : ""}} onclick="recordVirtualBuy('${{c.item.code}}', ${{c.sz.defaultShares}}, ${{c.item.close}}, state.horizon)" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold disabled:opacity-40">＋仮想買い (${{c.sz.defaultShares}}株)</button>
+                </div>
+                ${{c.adj.reasons.length ? `<div class="text-[11px] text-[var(--error)]">${{esc(c.adj.reasons.join(" ／ "))}}</div>` : ""}}
+              </div>
+            `;
+          }}).join("");
+        }}
+      }}
+
+      // Populate Quick Buy dropdown (preserve selection)
+      const qSel = document.getElementById("pf-quick-code");
+      if (qSel) {{
+        const prevVal = qSel.value;
+        const sortedSigs = [...(DATA.signals || [])].sort((a, b) => (b.is_watchlist ? 1 : 0) - (a.is_watchlist ? 1 : 0));
+        qSel.innerHTML = sortedSigs.map(x => `<option value="${{esc(x.code)}}">${{x.is_watchlist ? "★" : ""}}${{esc(x.code)}} ${{esc(x.name)}} (${{fmtPrice(x.close, x.currency)}})</option>`).join("");
+        if (prevVal && sortedSigs.some(x => x.code === prevVal)) qSel.value = prevVal;
+        updateQuickBuyPreview();
+      }}
+
+      // 3) Open Positions list
+      const posListEl = document.getElementById("pf-positions-list");
+      if (posListEl) {{
+        if (!pfM.positions.length) {{
+          posListEl.innerHTML = `<div class="text-[var(--muted-foreground)] text-center py-2">保有ポジションはありません。</div>`;
+        }} else {{
+          posListEl.innerHTML = pfM.positions.map(pos => `
+            <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5 tabular-nums">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <button type="button" onclick="openDetail('${{pos.code}}')" class="font-bold underline hover:text-[var(--primary)]">${{esc(pos.code)}} ${{esc(pos.name)}}</button>
+                  <span class="text-[11px] text-[var(--muted-foreground)] ml-1">${{pos.shares}}株 ｜ 買値 ${{fmtPrice(pos.entry_price, pos.currency)}} → 現在 ${{fmtPrice(pos.curPx, pos.currency)}} ｜ 保有${{pos.daysHeld}}日</span>
+                </div>
+                <div class="font-bold ${{pctClass(pos.pnlPct)}}">${{pos.pnlJpy >= 0 ? "+" : ""}}${{fmtJpy(pos.pnlJpy)}} (${{fmtPct(pos.pnlPct)}})</div>
+              </div>
+              <div class="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                <span class="text-[var(--muted-foreground)]">TP ${{fmtPrice(pos.tp_price, pos.currency)}} ／ SL ${{fmtPrice(pos.sl_price, pos.currency)}}${{pos.breakeven_locked ? " (建値ロック済)" : ""}} ｜ SLリスク -${{fmtJpy(pos.heatJpy)}}</span>
+                <div class="flex items-center gap-1.5">
+                  <input id="pfsell-${{pos.id}}" type="number" step="any" value="${{pos.curPx}}" class="w-20 px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[11px]" />
+                  <button type="button" onclick="const v=Number(document.getElementById('pfsell-${{pos.id}}').value); if(v>0) recordVirtualSell('${{pos.id}}', v, '手動決済');" class="px-2 py-1 rounded bg-[var(--error)] text-white font-bold">仮想決済</button>
+                  <button type="button" onclick="deleteVirtualPosition('${{pos.id}}')" class="px-1.5 py-1 rounded border border-[var(--border)] text-[var(--muted-foreground)]">削除</button>
+                </div>
+              </div>
+            </div>
+          `).join("");
+        }}
+      }}
+
+      // 4) Closed Trades History
+      const hStats = document.getElementById("pf-history-stats");
+      const hList = document.getElementById("pf-history-list");
+      const closed = pf.closed_trades || [];
+      if (hStats) {{
+        if (!closed.length) {{
+          hStats.textContent = "決済履歴なし";
+        }} else {{
+          const wins = closed.filter(t => Number(t.pnl_jpy) > 0).length;
+          const wr = (wins / closed.length) * 100;
+          hStats.textContent = `${{closed.length}}件 ｜ 勝率 ${{wr.toFixed(0)}}% ｜ 累計 ${{pfM.realizedPnlJpy >= 0 ? "+" : ""}}${{fmtJpy(pfM.realizedPnlJpy)}}`;
+        }}
+      }}
+      if (hList) {{
+        if (!closed.length) {{
+          hList.innerHTML = `<div class="text-[var(--muted-foreground)] text-center py-2">決済済みの仮想トレードはまだありません。</div>`;
+        }} else {{
+          hList.innerHTML = `
+            <table class="w-full text-xs tabular-nums whitespace-nowrap">
+              <thead>
+                <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                  <th class="py-1.5 pr-2 text-left">決済日</th>
+                  <th class="py-1.5 px-2 text-left">銘柄</th>
+                  <th class="py-1.5 px-2 text-right">株数</th>
+                  <th class="py-1.5 px-2 text-right">買値→売値</th>
+                  <th class="py-1.5 px-2 text-right">損益</th>
+                  <th class="py-1.5 pl-2 text-left">理由</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${{closed.slice(0, 30).map(t => `
+                  <tr class="border-b border-[var(--border)]">
+                    <td class="py-1.5 pr-2">${{esc(t.exit_date)}}</td>
+                    <td class="py-1.5 px-2 font-medium">${{esc(t.code)}} ${{esc(t.name)}}</td>
+                    <td class="py-1.5 px-2 text-right">${{t.shares}}</td>
+                    <td class="py-1.5 px-2 text-right">${{t.entry_price}} → ${{t.exit_price}}</td>
+                    <td class="py-1.5 px-2 text-right font-bold ${{pctClass(t.pnl_jpy)}}">${{t.pnl_jpy >= 0 ? "+" : ""}}${{fmtJpy(t.pnl_jpy)}} (${{fmtPct(t.pnl_pct)}})</td>
+                    <td class="py-1.5 pl-2 text-[var(--muted-foreground)]">${{esc(t.reason)}}</td>
+                  </tr>
+                `).join("")}}
+              </tbody>
+            </table>
+          `;
+        }}
+      }}
     }}
 
     function renderHeader() {{
@@ -943,6 +1714,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         return;
       }}
 
+      const pfMetrics = computePortfolioMetrics(loadPortfolio());
       listEl.innerHTML = filtered.slice(0, 120).map(item => {{
         const sc = item[state.horizon];
         const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
@@ -952,6 +1724,13 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const themeTags = (item.themes || []).slice(0, 2).map(t => `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">${{t}}</span>`).join("");
         const capBadge = (sc.adjusted_rank && sc.base_rank !== sc.adjusted_rank)
           ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold">基本${{sc.base_rank}}→実践${{sc.adjusted_rank}}</span>`
+          : "";
+        const heldBadge = pfMetrics.heldCodes.has(item.code)
+          ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold">💼保有中</span>`
+          : "";
+        const pfAdj = (!pfMetrics.heldCodes.has(item.code) && pfMetrics.settings.use_brake) ? evalPortfolioAdjustment(item, sc, pfMetrics) : null;
+        const pfBrakeBadge = (pfAdj && pfAdj.penalty > 0)
+          ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{pfAdj.penalty}}pt</span>`
           : "";
 
         return `
@@ -967,6 +1746,8 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                 <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs">
                   <span class="px-2 py-0.5 rounded-md font-medium bg-[var(--accent)] text-[var(--primary)]">${{sc.style_label}}</span>
                   ${{capBadge}}
+                  ${{heldBadge}}
+                  ${{pfBrakeBadge}}
                   ${{themeTags}}
                 </div>
               </div>
@@ -1321,6 +2102,49 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         </div>
       `;
 
+      const pfBox = document.getElementById("md-pf-box");
+      if (pfBox) {{
+        const pfM = computePortfolioMetrics(loadPortfolio());
+        const adj = evalPortfolioAdjustment(item, sc, pfM);
+        const sz = calcRecommendedSize(item, sc, pfM);
+        const heldPos = pfM.positions.find(p => p.code === item.code);
+        const penBadge = adj.penalty > 0
+          ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-bold">PF補正 -${{adj.penalty}}pt → ${{adj.pfRank}}(${{adj.pfScore.toFixed(0)}})</span>`
+          : `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-[var(--success)] font-bold">PFブレーキなし</span>`;
+        const brakeLine = adj.reasons.length
+          ? `<div class="text-[11px] text-[var(--error)]">${{esc(adj.reasons.join(" ／ "))}}</div>`
+          : `<div class="text-[11px] text-[var(--muted-foreground)]">残高余力 ${{pfM.cashPct.toFixed(0)}}%・総リスク ${{pfM.heatPct.toFixed(1)}}% / ${{pfM.settings.max_heat_pct}}%</div>`;
+        const heldHtml = heldPos
+          ? `<div class="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1">
+              <div class="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span>💼 保有中: ${{heldPos.shares}}株 (平均 ${{fmtPrice(heldPos.entry_price, item.currency)}})</span>
+                <span class="${{pctClass(heldPos.pnlPct)}}">${{heldPos.pnlJpy >= 0 ? "+" : ""}}${{fmtJpy(heldPos.pnlJpy)}} (${{fmtPct(heldPos.pnlPct)}})</span>
+              </div>
+              <div class="text-[11px]">${{esc(heldPos.sellAlert.badge)}} — ${{esc(heldPos.sellAlert.note)}}</div>
+              <div class="flex items-center gap-1.5 pt-0.5">
+                <input id="md-sell-px" type="number" step="any" value="${{item.close}}" class="w-24 px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[11px] tabular-nums" />
+                <button type="button" onclick="const v=Number(document.getElementById('md-sell-px').value); if(v>0) recordVirtualSell('${{heldPos.id}}', v, 'モーダル手動決済');" class="px-2.5 py-1 rounded bg-[var(--error)] text-white text-[11px] font-bold">仮想決済(売り)</button>
+                ${{heldPos.sellAlert.code === "BE_LOCK" ? `<button type="button" onclick="applyBreakevenLock('${{heldPos.id}}');" class="px-2 py-1 rounded bg-[var(--warning)] text-white text-[11px] font-bold">SL建値更新</button>` : ""}}
+              </div>
+            </div>`
+          : "";
+        pfBox.innerHTML = `
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="font-bold text-xs">💼 推奨ボリューム ＆ 仮想売買</span>
+            ${{penBadge}}
+          </div>
+          <div class="text-[11px] font-semibold text-[var(--foreground)]">${{esc(sz.label)}}</div>
+          ${{brakeLine}}
+          ${{heldHtml}}
+          <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <input id="md-buy-shares" type="number" min="1" step="1" value="${{sz.defaultShares}}" class="w-20 px-2 py-1 rounded bg-[var(--secondary)] border border-[var(--border)] text-[11px] tabular-nums" />
+            <span class="text-[11px] text-[var(--muted-foreground)]">株 ×</span>
+            <input id="md-buy-price" type="number" min="0.01" step="any" value="${{item.close}}" class="w-24 px-2 py-1 rounded bg-[var(--secondary)] border border-[var(--border)] text-[11px] tabular-nums" />
+            <button type="button" onclick="const sh=Math.round(Number(document.getElementById('md-buy-shares').value)); const px=Number(document.getElementById('md-buy-price').value); if(sh>0 && px>0) recordVirtualBuy('${{item.code}}', sh, px, state.horizon);" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-bold hover:opacity-90">＋仮想買い</button>
+          </div>
+        `;
+      }}
+
       const modal = document.getElementById("detail-modal");
       modal.classList.remove("hidden");
       modal.classList.add("flex");
@@ -1560,8 +2384,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       }});
     }});
 
-    document.getElementById("hz-short").addEventListener("click", () => {{ state.horizon = "short"; renderSignalsTab(); }});
-    document.getElementById("hz-mid").addEventListener("click", () => {{ state.horizon = "mid"; renderSignalsTab(); }});
+    document.getElementById("hz-short").addEventListener("click", () => {{ state.horizon = "short"; renderSignalsTab(); renderPortfolioTab(); }});
+    document.getElementById("hz-mid").addEventListener("click", () => {{ state.horizon = "mid"; renderSignalsTab(); renderPortfolioTab(); }});
+    document.getElementById("pfhz-short").addEventListener("click", () => {{ state.horizon = "short"; renderSignalsTab(); renderPortfolioTab(); }});
+    document.getElementById("pfhz-mid").addEventListener("click", () => {{ state.horizon = "mid"; renderSignalsTab(); renderPortfolioTab(); }});
     document.getElementById("vhz-short").addEventListener("click", () => {{ state.verifHorizon = "short"; renderVerificationTab(); }});
     document.getElementById("vhz-mid").addEventListener("click", () => {{ state.verifHorizon = "mid"; renderVerificationTab(); }});
 
@@ -1582,6 +2408,91 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     document.getElementById("clear-theme-btn").addEventListener("click", () => {{
       state.themeFilter = "";
       renderSignalsTab();
+    }});
+    document.getElementById("pf-quick-code").addEventListener("change", updateQuickBuyPreview);
+    document.getElementById("pf-quick-buy-btn").addEventListener("click", () => {{
+      const code = document.getElementById("pf-quick-code").value;
+      const shares = Number(document.getElementById("pf-quick-shares").value);
+      const price = Number(document.getElementById("pf-quick-price").value);
+      const noteEl = document.getElementById("pf-quick-note");
+      if (!code || !isFinite(shares) || shares <= 0 || !isFinite(price) || price <= 0) {{
+        if (noteEl) noteEl.textContent = "⚠️ 銘柄・株数・買付単価を正しく入力してください。";
+        return;
+      }}
+      recordVirtualBuy(code, Math.round(shares), price, state.horizon);
+      if (noteEl) noteEl.textContent = `✅ ${{code}} を ${{Math.round(shares)}}株 × ${{price}} で仮想買い登録しました。`;
+    }});
+    document.getElementById("pf-save-settings-btn").addEventListener("click", () => {{
+      const pf = loadPortfolio();
+      const cap = Math.max(10000, Number(document.getElementById("pf-set-capital").value) || 1000000);
+      const risk = Math.min(10, Math.max(0.2, Number(document.getElementById("pf-set-risk").value) || 1.5));
+      const maxPos = Math.min(100, Math.max(5, Number(document.getElementById("pf-set-maxpos").value) || 25));
+      const maxHeat = Math.min(30, Math.max(1, Number(document.getElementById("pf-set-maxheat").value) || 6.0));
+      const useBrake = Boolean(document.getElementById("pf-set-brake").checked);
+      pf.settings = {{ initial_capital: cap, risk_per_trade_pct: risk, max_single_pct: maxPos, max_heat_pct: maxHeat, use_brake: useBrake }};
+      savePortfolio(pf);
+      const msg = document.getElementById("pf-settings-msg");
+      if (msg) {{
+        msg.textContent = "保存しました";
+        setTimeout(() => {{ if (msg.textContent === "保存しました") msg.textContent = ""; }}, 2500);
+      }}
+      renderPortfolioTab();
+      renderSignalsTab();
+    }});
+    document.getElementById("pf-export-btn").addEventListener("click", () => {{
+      const dataStr = JSON.stringify(loadPortfolio(), null, 2);
+      const box = document.getElementById("pf-import-box");
+      const ta = document.getElementById("pf-import-text");
+      const msg = document.getElementById("pf-import-msg");
+      if (box && ta) {{
+        box.classList.remove("hidden");
+        ta.value = dataStr;
+        ta.select();
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(dataStr).catch(() => {{}});
+        }}
+        if (msg) msg.textContent = "現在のデータを表示（コピー可）しました。別端末の「JSON読込」に貼り付けて移行できます。";
+      }}
+    }});
+    document.getElementById("pf-import-toggle-btn").addEventListener("click", () => {{
+      const box = document.getElementById("pf-import-box");
+      if (box) box.classList.toggle("hidden");
+    }});
+    document.getElementById("pf-import-apply-btn").addEventListener("click", () => {{
+      const ta = document.getElementById("pf-import-text");
+      const msg = document.getElementById("pf-import-msg");
+      try {{
+        const parsed = JSON.parse((ta && ta.value) || "");
+        if (!parsed || typeof parsed !== "object" || !parsed.settings || !Array.isArray(parsed.positions)) {{
+          throw new Error("invalid schema");
+        }}
+        if (!Array.isArray(parsed.closed_trades)) parsed.closed_trades = [];
+        savePortfolio(parsed);
+        if (msg) msg.textContent = "✅ 読み込みました。";
+        renderPortfolioTab();
+        renderSignalsTab();
+      }} catch (err) {{
+        if (msg) msg.textContent = "⚠️ JSON形式が正しくありません。";
+      }}
+    }});
+    document.getElementById("pf-reset-btn").addEventListener("click", function() {{
+      if (this.dataset.confirm !== "1") {{
+        this.dataset.confirm = "1";
+        this.textContent = "もう一度押すと初期化";
+        setTimeout(() => {{
+          if (this.dataset.confirm === "1") {{
+            this.dataset.confirm = "";
+            this.textContent = "リセット";
+          }}
+        }}, 4000);
+        return;
+      }}
+      this.dataset.confirm = "";
+      this.textContent = "リセット";
+      savePortfolio(JSON.parse(JSON.stringify(DEFAULT_PF)));
+      renderPortfolioTab();
+      renderSignalsTab();
+      if (state.selectedCode) openDetail(state.selectedCode);
     }});
     document.getElementById("md-close").addEventListener("click", () => {{
       document.getElementById("detail-modal").classList.add("hidden");
@@ -1605,6 +2516,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
     renderHeader();
     renderTabs();
     renderSignalsTab();
+    renderPortfolioTab();
     renderThemesTab();
     renderVerificationTab();
   </script>
