@@ -20,15 +20,69 @@ def build_push_summary_text(
     top_signals_mid: list[dict[str, Any]],
     dashboard_url: str = "",
     event_flash: list[dict[str, Any]] | None = None,
+    portfolio_report: dict[str, Any] | None = None,
 ) -> str:
     """スマホ通知で一目で把握できる簡潔なサマリー文面を生成する."""
     reg_label = regime_info.get("regime_label", "中立")
     reg_bonus = regime_info.get("regime_bonus", 0.0)
+    urgent_cnt = int((portfolio_report or {}).get("urgent_sell_count") or 0)
+    header = (
+        f"🚨【要対応・売りアラート{urgent_cnt}件】日本株スイング定時分析 ({as_of_date})"
+        if urgent_cnt > 0
+        else f"📊 **日本株スイング定時分析 ({as_of_date})**"
+    )
     lines = [
-        f"📊 **日本株スイング定時分析 ({as_of_date})**",
+        header,
         f"地合い: **{reg_label}** ({reg_bonus:+.1f}pt)",
         "",
     ]
+
+    if portfolio_report is not None:
+        cash_pct = float(portfolio_report.get("cash_pct") or 0.0)
+        inv_pct = float(portfolio_report.get("invested_pct") or 0.0)
+        heat_pct = float(portfolio_report.get("heat_pct") or 0.0)
+        max_heat_pct = float(portfolio_report.get("max_heat_pct") or 6.0)
+        brake_short = str(portfolio_report.get("brake_short") or "良好")
+        pos_cnt = int(portfolio_report.get("position_count") or 0)
+        sell_alerts = list(portfolio_report.get("sell_alerts") or [])
+
+        lines.append("💼 **保有ポートフォリオ 売り・SL調整アラート**")
+        lines.append(
+            f"余力: {cash_pct:.0f}% / 投資比率: {inv_pct:.0f}% / "
+            f"総リスク: {heat_pct:.1f}%/{max_heat_pct:.1f}% ({brake_short})"
+        )
+        if sell_alerts:
+            for item in sell_alerts[:8]:
+                al = item["sell_alert"]
+                hz_jp = "中期" if item.get("horizon") == "mid" else "短期"
+                lines.append(
+                    f"・[{al['short_tag']}] {item['code']} {item['name']} "
+                    f"({item['shares']}株/{hz_jp}) | 現在{item['cur_px_str']} "
+                    f"({item['pnl_pct']:+.1f}%) | {al['note']}"
+                )
+        elif pos_cnt > 0:
+            lines.append(f"・保有{pos_cnt}銘柄すべて継続（売り・SL調整アラートなし）")
+        else:
+            lines.append("・保有ポジションなし（新規買い待機中）")
+
+        buys_s = list(portfolio_report.get("buy_candidates_short") or [])[:3]
+        buys_m = list(portfolio_report.get("buy_candidates_mid") or [])[:2]
+        if portfolio_report.get("blocked_by_heat"):
+            lines.append("")
+            lines.append("🟢 **ポートフォリオ基準 推奨買い（残高ブレーキ・株数反映）**")
+            lines.append("・総リスク上限到達のため新規買い見送り推奨")
+        elif buys_s or buys_m:
+            lines.append("")
+            lines.append("🟢 **ポートフォリオ基準 推奨買い（残高ブレーキ・株数反映）**")
+            for b in buys_s + buys_m:
+                star = "★" if b.get("is_watchlist") else ""
+                hz_jp = "中期" if b.get("horizon") == "mid" else "短期"
+                pen_tag = f"(PF-{b['penalty']})" if b.get("penalty", 0) > 0 else ""
+                lines.append(
+                    f"・[🟢買い推奨・{hz_jp}PF{b['pf_rank']}] {star}{b['code']} {b['name']} | "
+                    f"{b['size_short']} | PF{b['pf_score']:.0f}点{pen_tag} | RR {b['risk_reward_ratio']:.2f}"
+                )
+        lines.append("")
 
     if emerging_themes:
         em_names = ", ".join(

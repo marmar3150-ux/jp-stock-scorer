@@ -479,6 +479,12 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "jp_stock_scorer_pf_v1" in html
     assert "calcRecommendedSize" in html
     assert "evalPortfolioAdjustment" in html
+    assert "pf-global-alert" in html
+    assert 'data-filter="PF_BUY"' in html
+    assert 'data-filter="PF_SELL"' in html
+    assert "getSignalActionTag" in html
+    assert "pf-notify-btn" in html
+    assert "PORTFOLIO_JSON" in html
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:
@@ -612,3 +618,151 @@ def test_v121_head_shoulders_and_rank_summary() -> None:
         top_signals_mid=[],
     )
     assert f"└ {det_s['rank_summary']}" in txt
+
+
+def test_portfolio_advisor_sell_and_buy_notifications(monkeypatch) -> None:
+    """仮想PFの売り/SL調整アラート5段階、当日エントリー除外、ブレーキ・1R株数、通知文生成を検証."""
+    import base64
+    import json
+
+    from src.reporting.notifier import build_push_summary_text
+    from src.scoring.portfolio_advisor import (
+        eval_portfolio_adjustment,
+        evaluate_portfolio_for_notification,
+        load_portfolio_config,
+    )
+
+    # 1. load_portfolio_config: raw JSON, base64 JSON, invalid JSON
+    sample_cfg = {
+        "settings": {
+            "initial_capital": 1_000_000,
+            "risk_per_trade_pct": 1.5,
+            "max_single_pct": 25,
+            "max_heat_pct": 6.0,
+            "use_brake": True,
+        },
+        "positions": [],
+        "closed_trades": [],
+    }
+    raw_json = json.dumps(sample_cfg)
+    monkeypatch.setenv("TEST_PF_JSON", raw_json)
+    assert load_portfolio_config("TEST_PF_JSON") is not None
+
+    b64_json = base64.b64encode(raw_json.encode("utf-8")).decode("ascii")
+    monkeypatch.setenv("TEST_PF_JSON", b64_json)
+    assert load_portfolio_config("TEST_PF_JSON") is not None
+
+    monkeypatch.setenv("TEST_PF_JSON", "{invalid json")
+    assert load_portfolio_config("TEST_PF_JSON") is None
+
+    # 2. All 5 sell alert severities + same-day entry ignoring intraday low
+    as_of = "2026-12-21"
+    feature_dfs = {
+        "1001.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1010.0, "low": 940.0, "close": 980.0}]),
+        "1002.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1120.0, "low": 995.0, "close": 1080.0}]),
+        "1003.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1060.0, "low": 995.0, "close": 1050.0}]),
+        "1004.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1015.0, "low": 990.0, "close": 1005.0}]),
+        "1005.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1015.0, "low": 990.0, "close": 1005.0}]),
+        "1006.T": pd.DataFrame([{"date": as_of, "open": 1000.0, "high": 1010.0, "low": 940.0, "close": 985.0}]),
+    }
+
+    def _sig(code: str, name: str, close: float, adj_score: float, adj_rank: str, sl: float, themes: list[str], det: dict | None = None) -> dict:
+        sc = {
+            "adjusted_score": adj_score,
+            "adjusted_rank": adj_rank,
+            "base_rank": adj_rank,
+            "sl_price": sl,
+            "risk_reward_ratio": 2.1,
+            "rakuten_order_type": "IFO注文",
+            "indicator_details": det or {"cdl_label": "小陽線", "dow_trend": "UPTREND"},
+        }
+        return {
+            "code": code,
+            "name": name,
+            "currency": "JPY",
+            "is_watchlist": True,
+            "themes": themes,
+            "close": close,
+            "short": sc,
+            "mid": sc,
+        }
+
+    latest_signals = {
+        "1001.T": _sig("1001.T", "損切株", 980.0, 55.0, "B", 950.0, ["半導体"]),
+        "1002.T": _sig("1002.T", "利確株", 1080.0, 72.0, "A", 950.0, ["防衛"]),
+        "1003.T": _sig("1003.T", "建値株", 1050.0, 70.0, "A", 950.0, ["銀行"]),
+        "1004.T": _sig(
+            "1004.T", "三尊警戒株", 1005.0, 50.0, "C", 900.0, ["旅行"],
+            det={"cdl_label": "大陰線安値引け", "dow_trend": "UPTREND", "dow_head_shoulders_warn": True},
+        ),
+        "1005.T": _sig("1005.T", "期限株", 1005.0, 62.0, "B", 900.0, ["電線"]),
+        "1006.T": _sig("1006.T", "当日買株", 985.0, 70.0, "A", 950.0, ["海運"]),
+        "2001.T": _sig("2001.T", "買い候補単元", 1000.0, 84.0, "S", 950.0, ["データセンター"]),
+        "2002.T": _sig("2002.T", "買い候補ミニ", 6000.0, 82.0, "S", 5700.0, ["半導体"]),
+    }
+
+    pf_cfg = {
+        "settings": {
+            "initial_capital": 2_000_000,
+            "risk_per_trade_pct": 1.5,
+            "max_single_pct": 25,
+            "max_heat_pct": 15.0,
+            "use_brake": True,
+        },
+        "positions": [
+            {"code": "1001.T", "name": "損切株", "horizon": "short", "shares": 100, "entry_price": 1000.0, "entry_date": "2026-12-15", "tp_price": 1100.0, "sl_price": 950.0},
+            {"code": "1002.T", "name": "利確株", "horizon": "short", "shares": 100, "entry_price": 1000.0, "entry_date": "2026-12-15", "tp_price": 1100.0, "sl_price": 950.0},
+            {"code": "1003.T", "name": "建値株", "horizon": "mid", "shares": 100, "entry_price": 1000.0, "entry_date": "2026-12-10", "tp_price": 1200.0, "sl_price": 950.0, "breakeven_locked": False},
+            {"code": "1004.T", "name": "三尊警戒株", "horizon": "short", "shares": 100, "entry_price": 1000.0, "entry_date": "2026-12-18", "tp_price": 1200.0, "sl_price": 900.0},
+            {"code": "1005.T", "name": "期限株", "horizon": "short", "shares": 100, "entry_price": 1000.0, "entry_date": "2026-12-01", "tp_price": 1200.0, "sl_price": 900.0},
+            {"code": "1006.T", "name": "当日買株", "horizon": "short", "shares": 100, "entry_price": 990.0, "entry_date": as_of, "tp_price": 1100.0, "sl_price": 950.0},
+        ],
+        "closed_trades": [],
+    }
+    reg_neutral = {"regime_bonus": 1.0, "regime_label": "中立", "reasons": []}
+    report = evaluate_portfolio_for_notification(
+        pf_cfg=pf_cfg,
+        latest_signals_map=latest_signals,
+        feature_dfs=feature_dfs,
+        regime_info=reg_neutral,
+        as_of_date=as_of,
+    )
+    codes_to_alert = {p["code"]: p["sell_alert"]["code"] for p in report["sell_alerts"]}
+    assert codes_to_alert == {
+        "1001.T": "SL_HIT",
+        "1002.T": "TP_HIT",
+        "1003.T": "BE_LOCK",
+        "1004.T": "CHART_WARN",
+        "1005.T": "TIME_EXIT",
+    }
+    assert "1006.T" not in codes_to_alert  # same-day entry ignores intraday low=940
+    assert report["urgent_sell_count"] == 4
+    assert [p["code"] for p in report["buy_candidates_short"]] == ["2001.T", "2002.T"]
+    assert report["buy_candidates_short"][0]["size_short"].startswith("500株") or "株(" in report["buy_candidates_short"][0]["size_short"]
+    assert report["buy_candidates_short"][1]["size_short"].startswith("ミニ")
+
+    # 3. Cash x regime brake (-8pt), theme overlap (-3pt), heat cap (-12pt, blocked=True)
+    pf_brake_metrics = {
+        "settings": {"use_brake": True, "max_heat_pct": 6.0},
+        "invested_pct": 40.0,
+        "heat_pct": 6.5,
+        "held_themes": {"半導体": "1001.T"},
+    }
+    adj_brk = eval_portfolio_adjustment(
+        latest_signals["2002.T"], latest_signals["2002.T"]["short"], pf_brake_metrics, {"regime_bonus": -2.5}
+    )
+    assert adj_brk["penalty"] == 23  # 8 (bear+invested) + 12 (heat cap) + 3 (theme overlap)
+    assert adj_brk["blocked"] is True
+    assert adj_brk["pf_rank"] == "B"
+
+    # 4. Notification text output (with & without portfolio_report)
+    msg_pub = build_push_summary_text(as_of, reg_neutral, [], [], [], [])
+    assert msg_pub.startswith("📊 **日本株スイング定時分析")
+
+    msg_pf = build_push_summary_text(as_of, reg_neutral, [], [], [], [], portfolio_report=report)
+    assert msg_pf.startswith("🚨【要対応・売りアラート4件】")
+    assert "🚨 損切撤退" in msg_pf
+    assert "🎯 利確売り" in msg_pf
+    assert "🔒 SL建値引上げ" in msg_pf
+    assert "🟢買い推奨" in msg_pf
+

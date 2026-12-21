@@ -409,6 +409,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       <div id="macro-strip" class="flex gap-2 overflow-x-auto no-scrollbar pb-0.5"></div>
     </header>
 
+    <!-- Global Portfolio Sell/Buy Alert Bar (localStorage-only, hidden if empty) -->
+    <div id="pf-global-alert" class="hidden rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm"></div>
+
     <!-- Primary Tab Navigation -->
     <nav class="flex gap-1.5 overflow-x-auto no-scrollbar bg-[var(--card)] border border-[var(--border)] rounded-xl p-1.5 sticky top-1 z-20 shadow-sm">
       <button data-tab="signals" class="tab-btn flex-1 min-w-max px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors">
@@ -452,6 +455,8 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           <button data-filter="WATCHLIST" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">★お気に入り</button>
           <button data-filter="ALL" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">全銘柄</button>
           <button data-filter="SA_ONLY" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">S・A推奨のみ</button>
+          <button data-filter="PF_BUY" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">🟢 推奨買い</button>
+          <button data-filter="PF_SELL" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">🔴 推奨売り/調整</button>
           <button data-filter="DIP_BUY" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">押し目・安値拾い</button>
           <button data-filter="REVERSAL" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">トレンド転換</button>
           <button data-filter="BREAKOUT" class="f-pill px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] shrink-0">高値ブレイク</button>
@@ -483,9 +488,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <h2 class="text-sm font-bold">💼 仮想ポートフォリオ ＆ 資金管理シミュレーション</h2>
             <p class="text-[11px] text-[var(--muted-foreground)]">🔒 データはこのスマホ/PCのブラウザ内（localStorage）だけに保存され、GitHubや他人には一切公開されません。</p>
           </div>
-          <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary)] border border-[var(--border)]">
-            <button id="pfhz-short" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">短期基準</button>
-            <button id="pfhz-mid" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">中期基準</button>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button id="pf-notify-btn" type="button" class="px-2.5 py-1 rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-xs font-medium">🔔 ブラウザ通知</button>
+            <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary)] border border-[var(--border)]">
+              <button id="pfhz-short" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">短期基準</button>
+              <button id="pfhz-mid" class="pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold">中期基準</button>
+            </div>
           </div>
         </div>
         <div id="pf-summary-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs tabular-nums"></div>
@@ -589,6 +597,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <button id="pf-import-apply-btn" type="button" class="px-3 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold">読み込んで反映</button>
             <span id="pf-import-msg" class="text-[11px] text-[var(--muted-foreground)]"></span>
           </div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--accent)]/35 border border-[var(--primary)]/25 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+          📩 <strong class="text-[var(--foreground)]">Gmail / Discord で「売り・SL調整アラート」を自動受信する方法（完全非公開）</strong>：
+          上の「<strong>JSON書出</strong>」でコピーした内容を、GitHubリポジトリの <code>Settings → Secrets and variables → Actions</code> に <strong><code>PORTFOLIO_JSON</code></strong> として登録してください。1日3回の定時通知（07:37 / 12:12 / 16:17 JST）に保有株の売り・SL調整アラートと推奨買いが自動で届きます（暗号化SecretのためGitHub Pagesや他人には一切非公開です）。
         </div>
       </div>
     </section>
@@ -1254,6 +1266,139 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       return {{ shares: 0, kabuMini: 0, defaultShares: 1, costJpy: 0, riskJpy: 0, riskPct: 0, label: "予算・リスク枠に対して株価が高め（見送り推奨）" }};
     }}
 
+    function getSignalActionTag(item, sc, pfM) {{
+      if (!item || !sc) return {{ type: "WAIT", severity: -1, label: "", cls: "", cardBorder: "", adj: null, sz: null, pos: null }};
+      const heldList = (pfM.positions || []).filter(p => p.code === item.code);
+      if (heldList.length) {{
+        const pos = [...heldList].sort((a, b) => b.sellAlert.severity - a.sellAlert.severity)[0];
+        const code = pos.sellAlert.code;
+        if (code === "SL_HIT") {{
+          return {{ type: "SELL", severity: 5, label: "🚨 損切撤退", cls: "bg-red-500/15 text-[var(--error)] border border-red-500/40 font-bold", cardBorder: "border-red-500/50", adj: null, sz: null, pos }};
+        }}
+        if (code === "TP_HIT") {{
+          return {{ type: "SELL", severity: 4, label: "🎯 利確売り", cls: "bg-emerald-500/15 text-[var(--success)] border border-emerald-500/40 font-bold", cardBorder: "border-emerald-500/50", adj: null, sz: null, pos }};
+        }}
+        if (code === "BE_LOCK") {{
+          return {{ type: "SELL", severity: 3, label: "🔒 SL建値引上げ", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/40 font-bold", cardBorder: "border-amber-500/50", adj: null, sz: null, pos }};
+        }}
+        if (code === "CHART_WARN") {{
+          return {{ type: "SELL", severity: 2, label: "⚠️ 売り検討", cls: "bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/40 font-bold", cardBorder: "border-orange-500/50", adj: null, sz: null, pos }};
+        }}
+        if (code === "TIME_EXIT") {{
+          return {{ type: "SELL", severity: 1, label: "⏱️ 期限見直し", cls: "bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)] font-semibold", cardBorder: "", adj: null, sz: null, pos }};
+        }}
+        return {{ type: "HOLD", severity: 0, label: "💼 保有中", cls: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold", cardBorder: "", adj: null, sz: null, pos }};
+      }}
+
+      const adj = evalPortfolioAdjustment(item, sc, pfM);
+      const sz = calcRecommendedSize(item, sc, pfM);
+      const canBuy = item.currency === "USD" ? (sz.shares >= 1) : (sz.shares >= 100 || sz.kabuMini >= 1);
+      if (adj.blocked) {{
+        return {{ type: "BLOCKED", severity: -1, label: "🛑 枠上限見送り", cls: "bg-red-500/15 text-[var(--error)] border border-red-500/30 font-semibold", cardBorder: "", adj, sz, pos: null }};
+      }}
+      if (["S", "A"].includes(adj.pfRank) && canBuy) {{
+        const sizeTxt = item.currency === "USD" ? `${{sz.shares}}株` : (sz.shares >= 100 ? `${{sz.shares}}株` : `ミニ${{sz.kabuMini}}株`);
+        return {{ type: "BUY", severity: 0, label: `🟢 買い推奨 (${{sizeTxt}})`, cls: "bg-emerald-500/15 text-[var(--success)] border border-emerald-500/40 font-bold", cardBorder: "", adj, sz, pos: null }};
+      }}
+      return {{ type: "WAIT", severity: -1, label: "", cls: "", cardBorder: "", adj, sz, pos: null }};
+    }}
+
+    const PF_NOTIFIED_KEY = "jp_stock_scorer_pf_notified_v1";
+
+    function updateBrowserNotifyBtn() {{
+      const btn = document.getElementById("pf-notify-btn");
+      if (!btn) return;
+      if (typeof Notification === "undefined") {{
+        btn.textContent = "🔔 通知非対応";
+        btn.disabled = true;
+        btn.className = "px-2.5 py-1 rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-xs font-medium opacity-50";
+        return;
+      }}
+      if (Notification.permission === "granted") {{
+        btn.textContent = "🔔 ブラウザ通知ON";
+        btn.className = "px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[var(--success)] text-xs font-bold";
+      }} else if (Notification.permission === "denied") {{
+        btn.textContent = "🔕 通知ブロック中";
+        btn.className = "px-2.5 py-1 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--error)] text-xs font-medium";
+      }} else {{
+        btn.textContent = "🔔 ブラウザ通知";
+        btn.className = "px-2.5 py-1 rounded-lg bg-[var(--secondary)] border border-[var(--border)] text-xs font-medium";
+      }}
+    }}
+
+    function maybeFireBrowserSellNotification(pfM, fromUserClick) {{
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      const urgent = (pfM.positions || []).filter(p => p.sellAlert.severity >= 2).sort((a, b) => b.sellAlert.severity - a.sellAlert.severity);
+      if (!urgent.length) return;
+      const asOf = (DATA.meta && DATA.meta.as_of_date) || "latest";
+      const sig = `${{asOf}}_${{urgent.map(p => p.code + ":" + p.sellAlert.code).join(",")}}`;
+      if (!fromUserClick) {{
+        try {{
+          if (window.localStorage.getItem(PF_NOTIFIED_KEY) === sig) return;
+        }} catch (e) {{}}
+      }}
+      try {{
+        const body = urgent.slice(0, 3).map(p => `${{p.code}} ${{p.name}}: ${{p.sellAlert.badge}}`).join(" / ");
+        new Notification(`仮想PF 売り・SL調整アラート (${{urgent.length}}件)`, {{ body }});
+        window.localStorage.setItem(PF_NOTIFIED_KEY, sig);
+      }} catch (e) {{}}
+    }}
+
+    function renderGlobalPfAlert(pfM) {{
+      const bar = document.getElementById("pf-global-alert");
+      if (!bar) return;
+      const sellAlerts = (pfM.positions || []).filter(p => p.sellAlert.severity >= 1).sort((a, b) => b.sellAlert.severity - a.sellAlert.severity);
+      let buyCount = 0;
+      (DATA.signals || []).forEach(item => {{
+        const sc = item[state.horizon];
+        if (!sc || pfM.heldCodes.has(item.code)) return;
+        if (getSignalActionTag(item, sc, pfM).type === "BUY") buyCount += 1;
+      }});
+
+      if (sellAlerts.length > 0) {{
+        const isUrgent = pfM.urgentCount > 0;
+        const barCls = isUrgent
+          ? "rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm"
+          : "rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm";
+        const snippet = sellAlerts.slice(0, 3).map(p => {{
+          const tag = p.sellAlert.code === "SL_HIT" ? "🚨損切撤退"
+            : p.sellAlert.code === "TP_HIT" ? "🎯利確売り"
+            : p.sellAlert.code === "BE_LOCK" ? "🔒建値引上げ"
+            : p.sellAlert.code === "CHART_WARN" ? "⚠️売り検討"
+            : "⏱️期限見直し";
+          return `${{esc(p.code)}} ${{esc(p.name)}} [${{tag}}]`;
+        }}).join(" ／ ");
+        bar.className = barCls;
+        bar.innerHTML = `
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="font-bold ${{isUrgent ? "text-[var(--error)]" : "text-amber-600 dark:text-amber-400"}}">🔔 仮想PFアラート：🔴 売り/SL調整 ${{sellAlerts.length}}件</span>
+            <span class="text-[var(--foreground)] truncate">（${{snippet}}）</span>
+            <span class="text-[var(--muted-foreground)]">｜ 🟢 買い推奨 ${{buyCount}}件</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="state.tab='signals'; state.filter='PF_SELL'; renderTabs(); renderSignalsTab();" class="px-2 py-1 rounded-lg bg-[var(--error)] text-white text-[11px] font-bold">🔴 売りタグ一覧</button>
+            <button type="button" onclick="state.tab='portfolio'; renderTabs();" class="px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] font-bold">💼 仮想PFで確認 ▸</button>
+          </div>
+        `;
+        return;
+      }}
+      if ((pfM.positions || []).length > 0) {{
+        bar.className = "rounded-xl border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm";
+        bar.innerHTML = `
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="font-semibold">💼 仮想PF監視中（保有${{pfM.positions.length}}銘柄・売りアラートなし ｜ 🟢 買い推奨 ${{buyCount}}件）</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="state.tab='signals'; state.filter='PF_BUY'; renderTabs(); renderSignalsTab();" class="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[var(--success)] text-[11px] font-bold">🟢 買い候補</button>
+            <button type="button" onclick="state.tab='portfolio'; renderTabs();" class="px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] font-medium">詳細 ▸</button>
+          </div>
+        `;
+        return;
+      }}
+      bar.className = "hidden";
+      bar.innerHTML = "";
+    }}
+
     function recordVirtualBuy(code, shares, price, horizon) {{
       const item = (DATA.signals || []).find(x => x.code === code);
       if (!item) return;
@@ -1321,6 +1466,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       pos.breakeven_locked = true;
       savePortfolio(pf);
       renderPortfolioTab();
+      renderSignalsTab();
       if (state.selectedCode === pos.code) openDetail(pos.code);
     }}
 
@@ -1359,7 +1505,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       if (sBtn) sBtn.className = `pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold ${{isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
       if (mBtn) mBtn.className = `pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold ${{!isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
 
-      // Update urgent badge on nav tab
+      // Update urgent badge on nav tab + top alert bar + browser notification
       const tabBadge = document.getElementById("pf-tab-badge");
       if (tabBadge) {{
         if (pfM.urgentCount > 0) {{
@@ -1369,6 +1515,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           tabBadge.classList.add("hidden");
         }}
       }}
+      renderGlobalPfAlert(pfM);
+      updateBrowserNotifyBtn();
+      maybeFireBrowserSellNotification(pfM, false);
 
       // Populate settings inputs
       const scMap = {{
@@ -1681,13 +1830,24 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       }}
 
       const q = state.search.trim().toLowerCase();
+      const pfMetrics = computePortfolioMetrics(loadPortfolio());
+      const actionMap = new Map();
+      (DATA.signals || []).forEach(item => {{
+        const sc = item[state.horizon];
+        if (!sc) return;
+        actionMap.set(item.code, getSignalActionTag(item, sc, pfMetrics));
+      }});
+
       const filtered = (DATA.signals || []).filter(item => {{
         const sc = item[state.horizon];
         if (!sc) return false;
+        const act = actionMap.get(item.code);
         if (state.themeFilter && !(item.themes || []).includes(state.themeFilter)) return false;
         if (state.filter === "WATCHLIST" && !item.is_watchlist) return false;
         const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
         if (state.filter === "SA_ONLY" && !["S", "A"].includes(activeRank)) return false;
+        if (state.filter === "PF_BUY" && (!act || act.type !== "BUY")) return false;
+        if (state.filter === "PF_SELL" && (!act || act.type !== "SELL")) return false;
         if (["DIP_BUY", "REVERSAL", "BREAKOUT"].includes(state.filter) && sc.style_tag !== state.filter) return false;
         if (state.filter === "TAILWIND" && sc.option_bonus < 4.0) return false;
         if (q) {{
@@ -1700,6 +1860,17 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       filtered.sort((a, b) => {{
         const sa = a[state.horizon];
         const sb = b[state.horizon];
+        const aa = actionMap.get(a.code);
+        const ab = actionMap.get(b.code);
+        if (state.filter === "PF_SELL") {{
+          const svA = aa ? aa.severity : 0;
+          const svB = ab ? ab.severity : 0;
+          if (svB !== svA) return svB - svA;
+        }} else if (state.filter === "PF_BUY") {{
+          const pfA = (aa && aa.adj) ? aa.adj.pfScore : 0;
+          const pfB = (ab && ab.adj) ? ab.adj.pfScore : 0;
+          if (pfB !== pfA) return pfB - pfA;
+        }}
         const va = state.sortAdjusted ? sa.adjusted_score : sa.base_score;
         const vb = state.sortAdjusted ? sb.adjusted_score : sb.base_score;
         if (vb !== va) return vb - va;
@@ -1710,11 +1881,15 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
 
       const listEl = document.getElementById("signals-list");
       if (!filtered.length) {{
-        listEl.innerHTML = `<div class="col-span-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">該当する銘柄がありません。フィルタ条件を緩めてお試しください。</div>`;
+        const emptyMsg = state.filter === "PF_SELL"
+          ? "現在、保有銘柄に売り・SL調整アラートはありません。仮想保有の登録は「💼 仮想PF・推奨売買」タブまたは各銘柄詳細から行えます。"
+          : state.filter === "PF_BUY"
+            ? "現在、残高ブレーキ・1R資金管理ルールを通過した新規の買い推奨（PF実践S/A）はありません。"
+            : "該当する銘柄がありません。フィルタ条件を緩めてお試しください。";
+        listEl.innerHTML = `<div class="col-span-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">${{emptyMsg}}</div>`;
         return;
       }}
 
-      const pfMetrics = computePortfolioMetrics(loadPortfolio());
       listEl.innerHTML = filtered.slice(0, 120).map(item => {{
         const sc = item[state.horizon];
         const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
@@ -1725,16 +1900,22 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const capBadge = (sc.adjusted_rank && sc.base_rank !== sc.adjusted_rank)
           ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold">基本${{sc.base_rank}}→実践${{sc.adjusted_rank}}</span>`
           : "";
-        const heldBadge = pfMetrics.heldCodes.has(item.code)
-          ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold">💼保有中</span>`
+        const act = actionMap.get(item.code);
+        const actionBadge = (act && act.label)
+          ? `<span class="px-1.5 py-0.5 rounded ${{act.cls}}">${{esc(act.label)}}</span>`
           : "";
-        const pfAdj = (!pfMetrics.heldCodes.has(item.code) && pfMetrics.settings.use_brake) ? evalPortfolioAdjustment(item, sc, pfMetrics) : null;
-        const pfBrakeBadge = (pfAdj && pfAdj.penalty > 0)
-          ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{pfAdj.penalty}}pt</span>`
+        const pfBrakeBadge = (act && !act.pos && act.adj && act.adj.penalty > 0 && !act.adj.blocked)
+          ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{act.adj.penalty}}pt</span>`
+          : "";
+        const cardBorder = (act && act.type === "SELL" && act.severity >= 2 && act.cardBorder)
+          ? act.cardBorder
+          : "border-[var(--border)]";
+        const sellStrip = (act && act.type === "SELL" && act.pos)
+          ? `<div class="px-2 py-1 rounded-lg border text-[11px] font-semibold ${{act.pos.sellAlert.cls}}">${{esc(act.pos.sellAlert.badge)}} — ${{esc(act.pos.sellAlert.note)}}（評価損益 ${{fmtPct(act.pos.pnlPct)}}）</div>`
           : "";
 
         return `
-          <article onclick="openDetail('${{item.code}}')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-xl p-3 space-y-2 transition-colors shadow-sm">
+          <article onclick="openDetail('${{item.code}}')" class="cursor-pointer bg-[var(--card)] border ${{cardBorder}} hover:border-[var(--primary)] rounded-xl p-3 space-y-2 transition-colors shadow-sm">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -1746,7 +1927,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                 <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs">
                   <span class="px-2 py-0.5 rounded-md font-medium bg-[var(--accent)] text-[var(--primary)]">${{sc.style_label}}</span>
                   ${{capBadge}}
-                  ${{heldBadge}}
+                  ${{actionBadge}}
                   ${{pfBrakeBadge}}
                   ${{themeTags}}
                 </div>
@@ -1784,6 +1965,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <div class="px-2 py-1.5 rounded-lg bg-[var(--secondary)]/80 border border-[var(--border)] text-[11px] leading-snug text-[var(--foreground)]">
               ${{esc(sc.details.rank_summary)}}
             </div>` : ""}}
+            ${{sellStrip}}
             <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] gap-2">
               <span class="truncate">${{sc.details.cdl_label}} ｜ ${{sc.details.dow_trend}}${{sc.details.dow_double_bottom_bo ? ' <span class="text-[var(--success)] font-bold">🚀二番底/逆三尊突破</span>' : ''}}${{sc.details.dow_head_shoulders_warn ? ' <span class="text-[var(--error)] font-bold">⚠️三尊警戒</span>' : (sc.details.dow_double_top_warn ? ' <span class="text-[var(--error)] font-bold">⚠️ダブルトップ警戒</span>' : '')}}</span>
               <span class="font-medium text-[var(--primary)] shrink-0">${{sc.rakuten_order_type}} ▸</span>
@@ -2451,9 +2633,26 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         if (navigator.clipboard && navigator.clipboard.writeText) {{
           navigator.clipboard.writeText(dataStr).catch(() => {{}});
         }}
-        if (msg) msg.textContent = "現在のデータを表示（コピー可）しました。別端末の「JSON読込」に貼り付けて移行できます。";
+        if (msg) msg.textContent = "現在のデータを表示（コピー可）しました。別端末の「JSON読込」移行や、GitHub Secrets「PORTFOLIO_JSON」への登録（メール/Discord売りアラート受信）に使えます。";
       }}
     }});
+    const pfNotifyBtn = document.getElementById("pf-notify-btn");
+    if (pfNotifyBtn) {{
+      pfNotifyBtn.addEventListener("click", () => {{
+        if (typeof Notification === "undefined") {{
+          updateBrowserNotifyBtn();
+          return;
+        }}
+        if (Notification.permission === "granted") {{
+          maybeFireBrowserSellNotification(computePortfolioMetrics(loadPortfolio()), true);
+          return;
+        }}
+        Notification.requestPermission().then(() => {{
+          updateBrowserNotifyBtn();
+          maybeFireBrowserSellNotification(computePortfolioMetrics(loadPortfolio()), true);
+        }}).catch(() => updateBrowserNotifyBtn());
+      }});
+    }}
     document.getElementById("pf-import-toggle-btn").addEventListener("click", () => {{
       const box = document.getElementById("pf-import-box");
       if (box) box.classList.toggle("hidden");

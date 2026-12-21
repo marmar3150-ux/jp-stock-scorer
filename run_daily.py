@@ -26,6 +26,10 @@ from src.runtime import (
     load_all_configs,
     resolve_best_theme_for_stock,
 )
+from src.scoring.portfolio_advisor import (
+    evaluate_portfolio_for_notification,
+    load_portfolio_config,
+)
 from src.scoring.rakuten_order import build_rakuten_order_recipe
 from src.scoring.scorer import score_stock_bar
 from src.storage.repository import StockRepository
@@ -132,6 +136,7 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
     csv_rows: list[dict[str, Any]] = []
     short_sa: list[dict[str, Any]] = []
     mid_sa: list[dict[str, Any]] = []
+    latest_signals_map: dict[str, dict[str, Any]] = {}
 
     for st in targets:
         code = st["code"]
@@ -245,6 +250,24 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
                 else:
                     mid_sa.append(flat)
 
+            sig_entry = latest_signals_map.setdefault(
+                code,
+                {
+                    "code": code,
+                    "name": st["name"],
+                    "currency": st["currency"],
+                    "is_watchlist": bool(st.get("is_watchlist", False)),
+                    "themes": themes_by_code.get(code, []),
+                    "close": float(row["close"]),
+                    "short": None,
+                    "mid": None,
+                },
+            )
+            sig_entry["short" if horizon == "SHORT" else "mid"] = {
+                **sc,
+                "rakuten_order_type": recipe["order_type"],
+            }
+
     saved_cnt = repo.upsert_signals_with_evaluations(records_to_save)
     print(f"  DB保存完了: {saved_cnt}件 ({len(targets)}銘柄 × 短期/中期)")
 
@@ -276,11 +299,38 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
     short_sa.sort(key=lambda x: x["adjusted_score"], reverse=True)
     mid_sa.sort(key=lambda x: x["adjusted_score"], reverse=True)
 
+    usd_jpy_rate = 155.0
+    fx_df = feature_dfs.get("JPY=X")
+    if fx_df is not None and not fx_df.empty:
+        fx_val = fx_df.iloc[-1].get("close")
+        if pd.notna(fx_val) and float(fx_val) > 50.0:
+            usd_jpy_rate = float(fx_val)
+
+    portfolio_report: dict[str, Any] | None = None
+    pf_cfg = load_portfolio_config(
+        env_var="PORTFOLIO_JSON",
+        local_path=DATA_DIR / "portfolio_local.json",
+    )
+    if pf_cfg is not None:
+        try:
+            portfolio_report = evaluate_portfolio_for_notification(
+                pf_cfg=pf_cfg,
+                latest_signals_map=latest_signals_map,
+                feature_dfs=feature_dfs,
+                regime_info=latest_regime,
+                as_of_date=latest_jp_date,
+                usd_jpy_rate=usd_jpy_rate,
+            )
+            print("  仮想ポートフォリオ判定完了（非公開通知文へ反映）")
+        except Exception:
+            print("  [WARN] 仮想ポートフォリオ判定中にエラーが発生したためスキップします")
+            portfolio_report = None
+
     dash_url = (
         os.environ.get("DASHBOARD_URL", "").strip()
         or "https://marmar3150-ux.github.io/jp-stock-scorer/"
     )
-    push_text = build_push_summary_text(
+    public_push_text = build_push_summary_text(
         as_of_date=latest_jp_date,
         regime_info=latest_regime,
         emerging_themes=emerging_only,
@@ -290,7 +340,28 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
         dashboard_url=dash_url,
         event_flash=event_flash,
     )
-    (OUTPUTS_DIR / "push_notification_preview.txt").write_text(push_text, encoding="utf-8")
+    if portfolio_report is not None:
+        push_text = build_push_summary_text(
+            as_of_date=latest_jp_date,
+            regime_info=latest_regime,
+            emerging_themes=emerging_only,
+            top_themes=themes_only,
+            top_signals_short=short_sa,
+            top_signals_mid=mid_sa,
+            dashboard_url=dash_url,
+            event_flash=event_flash,
+            portfolio_report=portfolio_report,
+        )
+    else:
+        push_text = public_push_text
+
+    # CI上では非公開ポートフォリオ情報をディスク上のプレビューファイルにも残さない
+    preview_text = (
+        public_push_text
+        if (os.environ.get("GITHUB_ACTIONS") == "true" and portfolio_report is not None)
+        else push_text
+    )
+    (OUTPUTS_DIR / "push_notification_preview.txt").write_text(preview_text, encoding="utf-8")
     if notify:
         send_webhook_if_configured(push_text)
 

@@ -99,6 +99,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_TO_ADDRESS: ${{ secrets.GMAIL_TO_ADDRESS }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL || 'https://marmar3150-ux.github.io/jp-stock-scorer/' }}
+          PORTFOLIO_JSON: ${{ secrets.PORTFOLIO_JSON }}
         run: |
           HOUR_JST=$(TZ=Asia/Tokyo date +%-H)
           EVENT_NAME="${{ github.event_name }}"
