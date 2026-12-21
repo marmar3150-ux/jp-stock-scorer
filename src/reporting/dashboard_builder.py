@@ -681,6 +681,52 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           </div>
         </div>
       </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3 text-xs sm:text-sm leading-relaxed">
+        <h2 class="text-base font-bold">📖 かんたん用語ミニ辞典（ダッシュボードの見方）</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">RR比（リスクリワード比）</h3>
+            <p class="text-[var(--muted-foreground)]">損切り幅を1とした時の利確幅の倍率（<code>利確幅 ÷ 損切り幅</code>）。点数がS水準でも、<strong>RR 1.5未満はA、1.2未満はB</strong>へ自動制限して割に合わない取引を防ぎます。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">TP / SL</h3>
+            <p class="text-[var(--muted-foreground)]"><strong>TP</strong>は利確目標ライン（直近戻り高値の手前や+ATR目標）、<strong>SL</strong>は損切り逆指値ライン（ダウ直近押し安値割れ基準）。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">PF（プロフィットファクター）</h3>
+            <p class="text-[var(--muted-foreground)]"><code>総利益 ÷ 総損失</code>。1.0でトントン、<strong>1.3以上で優秀、1.5以上</strong>ならスイング手法として非常に強い水準です。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">平均R（アール倍数）</h3>
+            <p class="text-[var(--muted-foreground)]">1回の損切り許容幅を <code>1R</code> とした平均リターン。<code>+0.30R</code> なら許容損失1万円あたり平均+3,000円の期待値です。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">MFE / MAE</h3>
+            <p class="text-[var(--muted-foreground)]"><strong>MFE</strong>は決済までの最大含み益、<strong>MAE</strong>は最大含み損。利確目標が遠すぎないか・損切り幅が近すぎないかを点検する指標です。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">GU（ギャップアップ）と見送り上限</h3>
+            <p class="text-[var(--muted-foreground)]">翌日始値が前日終値より高く寄ること。すでに<strong>TP幅の40%超</strong>高く寄ったら利幅が削れているため買わずに見送ります。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">ATR（値動きの目安幅）</h3>
+            <p class="text-[var(--muted-foreground)]">1日の平均的な値幅。ボラティリティが大きい銘柄ほどSL/TP幅を広めに、落ち着いた銘柄ほど狭めに自動調整します。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">BBスクイーズ / +1.6σ</h3>
+            <p class="text-[var(--muted-foreground)]">バンド幅が縮んでエネルギーを溜めた状態が<strong>スクイーズ</strong>。<code>+0.8〜+1.9σ</code> が伸び始めの適温帯、<code>+2σ</code> 超は過熱警戒です。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">RSI（14日）</h3>
+            <p class="text-[var(--muted-foreground)]">買われすぎ・売られすぎ指標（0〜100）。<code>45〜63</code> 前後が過熱していない適温ゾーン、<code>70</code> 超は高値掴み警戒です。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">楽天 iSPEED 注文3種</h3>
+            <p class="text-[var(--muted-foreground)]"><strong>IFO</strong>＝新規買＋利確＋損切同時（押し目陽線向け）／<strong>IFDトレイリング</strong>＝高値追従逆指値（ブレイク向け）／<strong>リザーブ</strong>＝前日高値超え確認後に発注（陰線向け）。</p>
+          </div>
+        </div>
+      </div>
     </section>
   </div>
 

@@ -470,6 +470,8 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "テクニカル4本柱内訳" in html
     assert "md-summary" in html
     assert "rank_summary" in html
+    assert "かんたん用語ミニ辞典" in html
+    assert "プロフィットファクター" in html
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:
