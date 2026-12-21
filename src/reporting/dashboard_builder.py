@@ -120,8 +120,10 @@ def build_dashboard_payload(
 
     emerging_themes = [t for t in themes_flow if t["is_emerging"]]
 
-    # 3. 最新シグナル (SHORT & MID を銘柄ごとに統合)
+    # 3. 最新シグナル (SHORT & MID を銘柄ごとに統合) + Phase 2a 参考需給・決算データ
     latest_sigs = repo.get_latest_daily_signals(config_hash=config_hash)
+    sd_map = repo.get_latest_supply_demand_map()
+    earn_map = repo.get_next_earnings_map(latest_jp_date)
     stocks_payload_map: dict[str, dict[str, Any]] = {}
 
     for sig in latest_sigs:
@@ -133,12 +135,14 @@ def build_dashboard_payload(
             bars_list: list[dict[str, Any]] = []
             ret_1d = None
             ret_5d = None
+            avg_vol_20 = None
             as_of_bar_date = sig["signal_date"]
             if fdf is not None and not fdf.empty:
                 tail = fdf.tail(chart_bars)
                 as_of_bar_date = str(fdf.iloc[-1]["date"])
                 ret_1d = _clean_num(fdf.iloc[-1].get("ret_1d"), 2)
                 ret_5d = _clean_num(fdf.iloc[-1].get("ret_5d"), 2)
+                avg_vol_20 = _clean_num(fdf["volume"].tail(20).mean(), 2)
                 for r in tail.itertuples(index=False):
                     bars_list.append(
                         {
@@ -158,6 +162,41 @@ def build_dashboard_payload(
                         }
                     )
 
+            sd_row = sd_map.get(code)
+            earn_row = earn_map.get(code)
+            supply_demand_obj: dict[str, Any] | None = None
+            if sd_row or earn_row:
+                m_buy = _clean_num(sd_row.get("margin_buy"), 0) if sd_row else None
+                m_sell = _clean_num(sd_row.get("margin_sell"), 0) if sd_row else None
+                buy_vol_days = (
+                    round(m_buy / avg_vol_20, 2)
+                    if (m_buy is not None and avg_vol_20 is not None and avg_vol_20 > 0)
+                    else None
+                )
+                next_dt = earn_row.get("next_earnings_date") if earn_row else None
+                days_left: int | None = None
+                if next_dt:
+                    try:
+                        d1 = datetime.strptime(latest_jp_date[:10], "%Y-%m-%d")
+                        d2 = datetime.strptime(str(next_dt)[:10], "%Y-%m-%d")
+                        days_left = (d2 - d1).days
+                    except ValueError:
+                        days_left = None
+                supply_demand_obj = {
+                    "margin_buy": m_buy,
+                    "margin_sell": m_sell,
+                    "credit_ratio": _clean_num(sd_row.get("credit_ratio"), 2) if sd_row else None,
+                    "buy_vol_days": buy_vol_days,
+                    "margin_flag": (sd_row.get("margin_flag") or "") if sd_row else "",
+                    "margin_date": (sd_row.get("margin_date") or "") if sd_row else "",
+                    "inst_short_ratio": _clean_num(sd_row.get("inst_short_ratio"), 2) if sd_row else None,
+                    "inst_short_count": int(sd_row.get("inst_short_count") or 0) if sd_row else 0,
+                    "short_date": (sd_row.get("short_date") or "") if sd_row else "",
+                    "next_earnings_date": next_dt,
+                    "earnings_days_left": days_left,
+                    "earnings_period": (earn_row.get("earnings_period") or "") if earn_row else "",
+                }
+
             entry = {
                 "code": code,
                 "name": sig["stock_name"],
@@ -172,6 +211,7 @@ def build_dashboard_payload(
                 "ret_5d": ret_5d,
                 "close": round(float(sig["signal_close"]), 2),
                 "bars": bars_list,
+                "supply_demand": supply_demand_obj,
                 "short": None,
                 "mid": None,
             }
@@ -807,10 +847,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             </ul>
           </div>
           <div class="p-3 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-1.5">
-            <h3 class="font-bold">4. 精度検証とPhase 2拡張</h3>
+            <h3 class="font-bold">4. 精度検証とPhase 2a（観測モード）</h3>
             <ul class="list-disc pl-4 space-y-1 text-xs text-[var(--muted-foreground)]">
               <li><code>config_snapshots</code> テーブルに設定ハッシュを自動記録し、チューニング前後の成績比較が可能</li>
-              <li><code>supply_demand_weekly</code> テーブルと <code>src/fetcher/supply_demand.py</code> によりJPX信用残・機関空売りを後から無停止で組み込み可能</li>
+              <li><strong>Phase 2a 稼働中</strong>：JPX公式の信用残・日々公表・機関空売り残高・決算予定日を自動蓄積し、スコア非反映の参考マークとして表示（データ蓄積後に勝率検証してから配点検討）</li>
             </ul>
           </div>
         </div>
@@ -858,6 +898,14 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
             <h3 class="font-bold text-[var(--primary)]">楽天 iSPEED 注文3種</h3>
             <p class="text-[var(--muted-foreground)]"><strong>IFO</strong>＝新規買＋利確＋損切同時（押し目陽線向け）／<strong>IFDトレイリング</strong>＝高値追従逆指値（ブレイク向け）／<strong>リザーブ</strong>＝前日高値超え確認後に発注（陰線向け）。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">信用倍率・しこり目安（Phase 2a）</h3>
+            <p class="text-[var(--muted-foreground)]"><code>信用買い残 ÷ 信用売り残</code>。<strong>10倍以上</strong>や買い残が<strong>20日平均出来高の5日分以上</strong>あると、戻り売り圧力が重くなりがちです（スコア非反映の参考表示）。</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)] space-y-0.5">
+            <h3 class="font-bold text-[var(--primary)]">機関空売り・決算接近マーク（Phase 2a）</h3>
+            <p class="text-[var(--muted-foreground)]"><strong>機関空売り</strong>は発行済株式0.5%以上の大口空売り合計比率。<strong>決算あと7日以内</strong>は発表翌日の急騰・急落（ギャップ）に注意するための目印です。</p>
           </div>
         </div>
       </div>
@@ -917,6 +965,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           <div id="md-pf-box" class="pt-2 mt-2 border-t border-[var(--border)] space-y-1.5"></div>
         </div>
       </div>
+
+      <!-- Phase 2a: JPX Supply/Demand & Earnings Schedule (Observe-Only Reference Box) -->
+      <div id="md-sd-box" class="hidden border border-[var(--border)] rounded-xl p-3 space-y-2 text-xs"></div>
     </div>
   </div>
 
@@ -1907,6 +1958,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const pfBrakeBadge = (act && !act.pos && act.adj && act.adj.penalty > 0 && !act.adj.blocked)
           ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{act.adj.penalty}}pt</span>`
           : "";
+        const sdBadges = buildSupplyDemandBadges(item);
         const cardBorder = (act && act.type === "SELL" && act.severity >= 2 && act.cardBorder)
           ? act.cardBorder
           : "border-[var(--border)]";
@@ -1929,6 +1981,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                   ${{capBadge}}
                   ${{actionBadge}}
                   ${{pfBrakeBadge}}
+                  ${{sdBadges}}
                   ${{themeTags}}
                 </div>
               </div>
@@ -1973,6 +2026,37 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           </article>
         `;
       }}).join("");
+    }}
+
+    function fmtSharesMan(val) {{
+      if (val === null || val === undefined || !isFinite(Number(val))) return "—";
+      const n = Number(val);
+      if (Math.abs(n) >= 10000) return (n / 10000).toFixed(1) + "万株";
+      return Math.round(n).toLocaleString("ja-JP") + "株";
+    }}
+
+    function buildSupplyDemandBadges(item) {{
+      const sd = item && item.supply_demand;
+      if (!sd) return "";
+      const out = [];
+      if (sd.earnings_days_left !== null && sd.earnings_days_left !== undefined && sd.earnings_days_left >= 0 && sd.earnings_days_left <= 7) {{
+        const lbl = sd.earnings_days_left === 0 ? "📅 本日決算" : `📅 決算あと${{sd.earnings_days_left}}日`;
+        out.push(`<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-semibold">${{lbl}}</span>`);
+      }}
+      if (sd.margin_flag) {{
+        if (sd.margin_flag.includes("規")) {{
+          out.push(`<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/35 font-semibold">⚠️ 信用規制</span>`);
+        }} else if (sd.margin_flag.includes("日")) {{
+          out.push(`<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/35 font-semibold">⚠️ 日々公表</span>`);
+        }}
+      }}
+      if ((sd.credit_ratio !== null && sd.credit_ratio >= 10.0) || (sd.buy_vol_days !== null && sd.buy_vol_days >= 5.0 && sd.credit_ratio !== null && sd.credit_ratio >= 5.0)) {{
+        out.push(`<span class="px-1.5 py-0.5 rounded bg-slate-500/15 text-[var(--foreground)] border border-[var(--border)] font-medium">⚖️ 信用重め(${{Number(sd.credit_ratio).toFixed(1)}}x)</span>`);
+      }}
+      if (sd.inst_short_ratio !== null && sd.inst_short_ratio >= 1.5) {{
+        out.push(`<span class="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/35 font-semibold">🏦 機関空売${{Number(sd.inst_short_ratio).toFixed(1)}}%</span>`);
+      }}
+      return out.join("");
     }}
 
     function filterByTheme(themeName) {{
@@ -2325,6 +2409,69 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             <button type="button" onclick="const sh=Math.round(Number(document.getElementById('md-buy-shares').value)); const px=Number(document.getElementById('md-buy-price').value); if(sh>0 && px>0) recordVirtualBuy('${{item.code}}', sh, px, state.horizon);" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-bold hover:opacity-90">＋仮想買い</button>
           </div>
         `;
+      }}
+
+      const sdBox = document.getElementById("md-sd-box");
+      if (sdBox) {{
+        const sd = item.supply_demand;
+        if (!sd && item.currency === "USD") {{
+          sdBox.classList.add("hidden");
+          sdBox.innerHTML = "";
+        }} else {{
+          const s = sd || {{}};
+          const crText = (s.credit_ratio !== null && s.credit_ratio !== undefined) ? `${{Number(s.credit_ratio).toFixed(2)}}倍` : "—";
+          const buySellText = `買 ${{fmtSharesMan(s.margin_buy)}} / 売 ${{fmtSharesMan(s.margin_sell)}}`;
+          const shDays = (s.buy_vol_days !== null && s.buy_vol_days !== undefined) ? `20日出来高の ${{Number(s.buy_vol_days).toFixed(1)}}日分` : "出来高比 —";
+          const flagText = s.margin_flag ? esc(s.margin_flag) : "なし";
+          const flagSub = s.margin_date ? `基準日 ${{esc(s.margin_date)}}` : "JPXデータ未取得";
+          const shortText = (s.inst_short_ratio !== null && s.inst_short_ratio !== undefined && Number(s.inst_short_ratio) > 0)
+            ? `${{Number(s.inst_short_ratio).toFixed(2)}}% (${{Number(s.inst_short_count || 0)}}社)`
+            : "報告なし (0.5%未満)";
+          const shortSub = s.short_date ? `最新開示 ${{esc(s.short_date)}}` : "直近90日開示なし";
+          let earnText = "JPX予定一覧に未掲載";
+          let earnSub = "発表時期が近づくと自動反映";
+          if (s.next_earnings_date) {{
+            earnText = esc(s.next_earnings_date);
+            const dLeft = (s.earnings_days_left !== null && s.earnings_days_left !== undefined)
+              ? (s.earnings_days_left === 0 ? "本日発表" : `あと${{s.earnings_days_left}}日`)
+              : "";
+            earnSub = [dLeft, s.earnings_period ? esc(s.earnings_period) : ""].filter(Boolean).join(" / ");
+          }}
+          const badgeLine = buildSupplyDemandBadges(item);
+          sdBox.classList.remove("hidden");
+          sdBox.innerHTML = `
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <h3 class="font-bold">📊 JPX需給・決算メモ</h3>
+                <span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] text-[10px]">Phase 2a 参考表示・スコア非反映</span>
+              </div>
+              <div class="flex items-center gap-1 flex-wrap">${{badgeLine}}</div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+              <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+                <div class="text-[11px] text-[var(--muted-foreground)]">信用倍率 / しこり目安</div>
+                <div class="font-bold text-sm">${{crText}}</div>
+                <div class="text-[10px] text-[var(--muted-foreground)]">${{shDays}}</div>
+                <div class="text-[10px] text-[var(--muted-foreground)]">${{buySellText}}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+                <div class="text-[11px] text-[var(--muted-foreground)]">信用規制 / 日々公表</div>
+                <div class="font-bold text-sm">${{flagText}}</div>
+                <div class="text-[10px] text-[var(--muted-foreground)]">${{flagSub}}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+                <div class="text-[11px] text-[var(--muted-foreground)]">機関空売り (0.5%以上)</div>
+                <div class="font-bold text-sm">${{shortText}}</div>
+                <div class="text-[10px] text-[var(--muted-foreground)]">${{shortSub}}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
+                <div class="text-[11px] text-[var(--muted-foreground)]">次回決算発表予定</div>
+                <div class="font-bold text-sm">${{earnText}}</div>
+                <div class="text-[10px] text-[var(--muted-foreground)]">${{earnSub}}</div>
+              </div>
+            </div>
+          `;
+        }}
       }}
 
       const modal = document.getElementById("detail-modal");

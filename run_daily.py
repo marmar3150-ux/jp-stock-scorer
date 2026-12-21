@@ -17,6 +17,7 @@ from src.features.sector_flow import (
     compute_sector_theme_flows,
 )
 from src.fetcher.event_scanner import scan_event_catalysts
+from src.fetcher.supply_demand import JPXSupplyDemandFetcher
 from src.fetcher.yahoo_client import YahooFinanceClient
 from src.reporting.dashboard_builder import build_dashboard_payload, render_dashboard_html
 from src.reporting.notifier import build_push_summary_text, send_webhook_if_configured
@@ -270,6 +271,24 @@ def run_daily(refresh_data: bool = False, mode: str = "auto", notify: bool = Tru
 
     saved_cnt = repo.upsert_signals_with_evaluations(records_to_save)
     print(f"  DB保存完了: {saved_cnt}件 ({len(targets)}銘柄 × 短期/中期)")
+
+    try:
+        jpx_fetcher = JPXSupplyDemandFetcher(DATA_DIR / "raw_cache" / "jpx")
+        jp_target_codes = {s["code"] for s in targets if s.get("currency") == "JPY"}
+        jpx_stats = jpx_fetcher.sync_to_repository(
+            repo=repo,
+            target_codes=jp_target_codes,
+            as_of_date=latest_jp_date,
+            force_refresh=refresh_data,
+        )
+        print(
+            f"  Phase 2a (JPX需給・決算): 信用残={jpx_stats['margin_count']}件 "
+            f"(日々公表={jpx_stats['mtdaily_count']}件) / "
+            f"機関空売={jpx_stats['short_stocks']}銘柄 / "
+            f"決算予定={jpx_stats['earnings_count']}件 (スコア非反映・参考記録)"
+        )
+    except Exception as exc:
+        print(f"  [WARN] Phase 2a (JPX需給・決算) 同期スキップ: {exc}")
 
     stocks_meta = {s["code"]: s for s in stocks_list}
     try:

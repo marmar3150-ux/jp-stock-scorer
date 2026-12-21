@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS sector_theme_daily_flows (
 
 CREATE INDEX IF NOT EXISTS idx_sector_flows_date ON sector_theme_daily_flows(date);
 
--- 5. Phase 2拡張予約: JPX信用残・機関空売り残高データ
+-- 5. Phase 2a: JPX信用残・機関空売り残高データ (観測・参考表示モード)
 CREATE TABLE IF NOT EXISTS supply_demand_weekly (
     code TEXT NOT NULL,
     date TEXT NOT NULL,
@@ -64,9 +64,36 @@ CREATE TABLE IF NOT EXISTS supply_demand_weekly (
     margin_sell REAL,
     credit_ratio REAL,
     inst_short_ratio REAL,
+    inst_short_count INTEGER DEFAULT 0,
+    margin_flag TEXT DEFAULT '',
+    margin_date TEXT DEFAULT '',
+    short_date TEXT DEFAULT '',
     PRIMARY KEY (code, date),
     FOREIGN KEY (code) REFERENCES stocks(code) ON DELETE CASCADE
 );
+
+-- 5b. Phase 2a: 機関投資家空売り残高の報告者別最新スナップショット
+CREATE TABLE IF NOT EXISTS inst_short_positions (
+    code TEXT NOT NULL,
+    seller_name TEXT NOT NULL,
+    calc_date TEXT NOT NULL,
+    ratio_pct REAL NOT NULL,
+    shares REAL DEFAULT 0.0,
+    PRIMARY KEY (code, seller_name),
+    FOREIGN KEY (code) REFERENCES stocks(code) ON DELETE CASCADE
+);
+
+-- 5c. Phase 2a: JPX 決算発表予定日スケジュール
+CREATE TABLE IF NOT EXISTS earnings_schedule (
+    code TEXT NOT NULL,
+    announcement_date TEXT NOT NULL,
+    fiscal_period TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (code, announcement_date),
+    FOREIGN KEY (code) REFERENCES stocks(code) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_earnings_date ON earnings_schedule(announcement_date);
 
 -- 6. 設定ファイルスナップショット (チューニング前後の成績比較用)
 CREATE TABLE IF NOT EXISTS config_snapshots (

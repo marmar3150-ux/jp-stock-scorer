@@ -40,6 +40,19 @@ class StockRepository:
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
         with self.connect() as conn:
             conn.executescript(schema_sql)
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(supply_demand_weekly)").fetchall()
+            }
+            migrations = [
+                ("inst_short_count", "INTEGER DEFAULT 0"),
+                ("margin_flag", "TEXT DEFAULT ''"),
+                ("margin_date", "TEXT DEFAULT ''"),
+                ("short_date", "TEXT DEFAULT ''"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE supply_demand_weekly ADD COLUMN {col_name} {col_def}")
 
     # ------------------------------------------------------------------
     # Config Snapshots
@@ -580,3 +593,187 @@ class StockRepository:
             q += " ORDER BY s.adjusted_score DESC, s.base_score DESC"
             rows = conn.execute(q, params).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Phase 2a: JPX Supply/Demand & Earnings Schedule (Observe-Only)
+    # ------------------------------------------------------------------
+    def upsert_inst_short_positions(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            valid_codes = {
+                str(r["code"]) for r in conn.execute("SELECT code FROM stocks").fetchall()
+            }
+            tuples = [
+                (
+                    str(r["code"]),
+                    str(r["seller_name"]),
+                    str(r["calc_date"]),
+                    float(r["ratio_pct"]),
+                    float(r.get("shares") or 0.0),
+                )
+                for r in rows
+                if str(r.get("code")) in valid_codes
+            ]
+            if not tuples:
+                return 0
+            conn.executemany(
+                """
+                INSERT INTO inst_short_positions (code, seller_name, calc_date, ratio_pct, shares)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(code, seller_name) DO UPDATE SET
+                    calc_date = excluded.calc_date,
+                    ratio_pct = excluded.ratio_pct,
+                    shares = excluded.shares
+                WHERE excluded.calc_date >= inst_short_positions.calc_date
+                """,
+                tuples,
+            )
+            return len(tuples)
+
+    def get_aggregated_inst_shorts(
+        self,
+        as_of_date: str,
+        lookback_days: int = 90,
+    ) -> dict[str, dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT code,
+                       ROUND(SUM(ratio_pct), 2) AS inst_short_ratio,
+                       COUNT(*) AS inst_short_count,
+                       MAX(calc_date) AS short_date
+                FROM inst_short_positions
+                WHERE ratio_pct >= 0.5
+                  AND calc_date >= date(?, ?)
+                GROUP BY code
+                """,
+                (as_of_date, f"-{int(lookback_days)} days"),
+            ).fetchall()
+            return {
+                str(r["code"]): {
+                    "inst_short_ratio": float(r["inst_short_ratio"] or 0.0),
+                    "inst_short_count": int(r["inst_short_count"] or 0),
+                    "short_date": str(r["short_date"] or ""),
+                }
+                for r in rows
+            }
+
+    def upsert_supply_demand_weekly(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            valid_codes = {
+                str(r["code"]) for r in conn.execute("SELECT code FROM stocks").fetchall()
+            }
+            tuples = [
+                (
+                    str(r["code"]),
+                    str(r["date"]),
+                    r.get("margin_buy"),
+                    r.get("margin_sell"),
+                    r.get("credit_ratio"),
+                    r.get("inst_short_ratio"),
+                    int(r.get("inst_short_count") or 0),
+                    str(r.get("margin_flag") or ""),
+                    str(r.get("margin_date") or ""),
+                    str(r.get("short_date") or ""),
+                )
+                for r in rows
+                if str(r.get("code")) in valid_codes
+            ]
+            if not tuples:
+                return 0
+            conn.executemany(
+                """
+                INSERT INTO supply_demand_weekly (
+                    code, date, margin_buy, margin_sell, credit_ratio,
+                    inst_short_ratio, inst_short_count, margin_flag, margin_date, short_date
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, date) DO UPDATE SET
+                    margin_buy = COALESCE(excluded.margin_buy, supply_demand_weekly.margin_buy),
+                    margin_sell = COALESCE(excluded.margin_sell, supply_demand_weekly.margin_sell),
+                    credit_ratio = COALESCE(excluded.credit_ratio, supply_demand_weekly.credit_ratio),
+                    inst_short_ratio = excluded.inst_short_ratio,
+                    inst_short_count = excluded.inst_short_count,
+                    margin_flag = CASE WHEN excluded.margin_flag != '' THEN excluded.margin_flag ELSE supply_demand_weekly.margin_flag END,
+                    margin_date = CASE WHEN excluded.margin_date != '' THEN excluded.margin_date ELSE supply_demand_weekly.margin_date END,
+                    short_date = CASE WHEN excluded.short_date != '' THEN excluded.short_date ELSE supply_demand_weekly.short_date END
+                """,
+                tuples,
+            )
+            return len(tuples)
+
+    def get_latest_supply_demand_map(self) -> dict[str, dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                WITH latest_sd AS (
+                    SELECT code, MAX(date) AS max_d
+                    FROM supply_demand_weekly
+                    GROUP BY code
+                )
+                SELECT s.*
+                FROM supply_demand_weekly s
+                JOIN latest_sd l
+                  ON s.code = l.code AND s.date = l.max_d
+                """
+            ).fetchall()
+            return {str(r["code"]): dict(r) for r in rows}
+
+    def upsert_earnings_schedule(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            valid_codes = {
+                str(r["code"]) for r in conn.execute("SELECT code FROM stocks").fetchall()
+            }
+            tuples = [
+                (
+                    str(r["code"]),
+                    str(r["announcement_date"]),
+                    str(r.get("fiscal_period") or ""),
+                    str(r.get("updated_at") or ""),
+                )
+                for r in rows
+                if str(r.get("code")) in valid_codes
+            ]
+            if not tuples:
+                return 0
+            conn.executemany(
+                """
+                INSERT INTO earnings_schedule (code, announcement_date, fiscal_period, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(code, announcement_date) DO UPDATE SET
+                    fiscal_period = excluded.fiscal_period,
+                    updated_at = excluded.updated_at
+                """,
+                tuples,
+            )
+            return len(tuples)
+
+    def get_next_earnings_map(self, as_of_date: str) -> dict[str, dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                WITH next_e AS (
+                    SELECT code, MIN(announcement_date) AS min_d
+                    FROM earnings_schedule
+                    WHERE announcement_date >= ?
+                    GROUP BY code
+                )
+                SELECT e.code, e.announcement_date, e.fiscal_period
+                FROM earnings_schedule e
+                JOIN next_e n
+                  ON e.code = n.code AND e.announcement_date = n.min_d
+                """,
+                (as_of_date,),
+            ).fetchall()
+            return {
+                str(r["code"]): {
+                    "next_earnings_date": str(r["announcement_date"]),
+                    "earnings_period": str(r["fiscal_period"] or ""),
+                }
+                for r in rows
+            }

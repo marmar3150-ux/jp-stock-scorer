@@ -485,6 +485,9 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "getSignalActionTag" in html
     assert "pf-notify-btn" in html
     assert "PORTFOLIO_JSON" in html
+    assert "md-sd-box" in html
+    assert "buildSupplyDemandBadges" in html
+    assert "Phase 2a" in html
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:
@@ -765,4 +768,126 @@ def test_portfolio_advisor_sell_and_buy_notifications(monkeypatch) -> None:
     assert "🎯 利確売り" in msg_pf
     assert "🔒 SL建値引上げ" in msg_pf
     assert "🟢買い推奨" in msg_pf
+
+
+def test_phase2a_jpx_parsers_and_storage(tmp_path) -> None:
+    """Phase 2a JPX各パーサ、閾値消失のクリア、旧スキーマ自動移行、DB集計を検証."""
+    import sqlite3
+
+    from src.fetcher.supply_demand import (
+        _normalize_jpx_code,
+        parse_earnings_rows,
+        parse_mtall_text,
+        parse_mtdaily_rows,
+        parse_short_positions_rows,
+    )
+    from src.storage.repository import StockRepository
+
+    # 1. Code normalization (4-char, 5-char TSE check digit, alpha codes)
+    assert _normalize_jpx_code("7203") == "7203.T"
+    assert _normalize_jpx_code(7203.0) == "7203.T"
+    assert _normalize_jpx_code("38580") == "3858.T"
+    assert _normalize_jpx_code("278A0") == "278A.T"
+    assert _normalize_jpx_code("ABC") is None
+
+    # 2. mtall.pdf text parser (real JPX row samples, 1-share units)
+    mtall_sample = (
+        "B トヨタ自動車\u3000普通株式 プライム 貸 72030 JP3633400001 株数 Shs. "
+        "1,021,200 ▲ 73,700 0.0% 7,802,700 ▲ 103,400 0.1% 277,200\n"
+        "B ユビキタスＡＩ\u3000普通株式 スタンダード 制 38580 JP3952840001 株数 Shs. "
+        "48,300 46,100 0.5% 1,280,900 36,200 12.2% 48,300\n"
+    )
+    mg = parse_mtall_text(mtall_sample, {"7203.T", "3858.T"}, "2026-12-18")
+    assert mg["7203.T"]["margin_sell"] == 1_021_200.0
+    assert mg["7203.T"]["margin_buy"] == 7_802_700.0
+    assert mg["7203.T"]["credit_ratio"] == pytest.approx(7.64, abs=0.01)
+    assert mg["3858.T"]["margin_sell"] == 48_300.0
+    assert mg["3858.T"]["margin_buy"] == 1_280_900.0
+    assert mg["3858.T"]["credit_ratio"] == pytest.approx(26.52, abs=0.01)
+
+    # 3. mtdaily.xlsx row parser (dynamic header + flag)
+    mtdaily_rows = [
+        ["", "", "", "", "市場", "銘柄種別", "コード", "新証券コード", "売残高", "前日比", "上場比", "買残高"],
+        ["B", "規", "", "ユビキタスＡＩ", "スタンダード", "制", "38580", "JP3952840001", 50000, 1700, 0.5, 1300000],
+    ]
+    md = parse_mtdaily_rows(mtdaily_rows, {"3858.T"}, "2026-12-21")
+    assert md["3858.T"]["margin_flag"] == "規"
+    assert md["3858.T"]["margin_buy"] == 1_300_000.0
+    assert md["3858.T"]["credit_ratio"] == pytest.approx(26.0, abs=0.01)
+
+    # 4. Short_Positions.xls parser (decimal fraction -> % + disappearance clearing)
+    short_rows = [
+        ["", "計算年月日", "銘柄コード", "銘柄名", "", "商号・名称・氏名", "", "", "", "", "空売り残高割合", "空売り残高数量", "", "", "", "備考"],
+        ["", "Date of Calculation", "Code of Stock", "", "", "Name of Short Seller", "", "", "", "", "Ratio", "Shares", "", "", "", "Notes"],
+        ["", 46374.0, 7203.0, "トヨタ", "", "Seller A", "", "", "", "", 0.0132, 100000.0, "", "", "", ""],
+        ["", 46374.0, 7203.0, "トヨタ", "", "Seller B", "", "", "", "", 0.0080, 50000.0, "", "", "", ""],
+        ["", 46375.0, 7203.0, "トヨタ", "", "Seller B", "", "", "", "", "0.5%未満", 0.0, "", "", "", "Below the threshold"],
+    ]
+    filings = parse_short_positions_rows(short_rows, {"7203.T"})
+    assert len(filings) == 3
+    assert filings[0]["ratio_pct"] == pytest.approx(1.32)
+    assert filings[2]["ratio_pct"] == 0.0
+
+    # 5. kessan*.xlsx parser
+    earn_rows = [
+        ["決算発表予定日", "コード", "会社名", "", "", "", "", "種別"],
+        [46379, "7203", "トヨタ", "", "", "", "", "第３四半期"],
+    ]
+    er = parse_earnings_rows(earn_rows, {"7203.T"}, "2026-12-21T00:00:00+00:00")
+    assert er[0]["announcement_date"] == "2026-12-23"
+    assert er[0]["fiscal_period"] == "第３四半期"
+
+    # 6. Legacy DB migration + repository upsert/aggregation
+    db_path = tmp_path / "phase2a.db"
+    con = sqlite3.connect(db_path)
+    con.execute(
+        """
+        CREATE TABLE supply_demand_weekly (
+            code TEXT NOT NULL,
+            date TEXT NOT NULL,
+            margin_buy REAL,
+            margin_sell REAL,
+            credit_ratio REAL,
+            inst_short_ratio REAL,
+            PRIMARY KEY (code, date)
+        )
+        """
+    )
+    con.commit()
+    con.close()
+
+    repo = StockRepository(db_path)
+    repo.sync_universe(
+        [{"code": "7203.T", "name": "トヨタ", "asset_type": "JP_EQUITY", "market": "東P", "sector_name": "自動車", "is_watchlist": True, "currency": "JPY"}],
+        {},
+    )
+    # Seller B cleared to 0.0 on newer calc_date -> aggregated should only count Seller A (1.32%, count=1)
+    repo.upsert_inst_short_positions(filings)
+    agg = repo.get_aggregated_inst_shorts("2026-12-21")
+    assert agg["7203.T"]["inst_short_ratio"] == pytest.approx(1.32)
+    assert agg["7203.T"]["inst_short_count"] == 1
+
+    repo.upsert_supply_demand_weekly([
+        {
+            "code": "7203.T",
+            "date": "2026-12-21",
+            "margin_buy": mg["7203.T"]["margin_buy"],
+            "margin_sell": mg["7203.T"]["margin_sell"],
+            "credit_ratio": mg["7203.T"]["credit_ratio"],
+            "inst_short_ratio": agg["7203.T"]["inst_short_ratio"],
+            "inst_short_count": agg["7203.T"]["inst_short_count"],
+            "margin_flag": "日",
+            "margin_date": "2026-12-18",
+            "short_date": agg["7203.T"]["short_date"],
+        }
+    ])
+    sd_latest = repo.get_latest_supply_demand_map()
+    assert sd_latest["7203.T"]["margin_flag"] == "日"
+    assert sd_latest["7203.T"]["inst_short_count"] == 1
+
+    repo.upsert_earnings_schedule(er)
+    em = repo.get_next_earnings_map("2026-12-21")
+    assert em["7203.T"]["next_earnings_date"] == "2026-12-23"
+    assert repo.get_next_earnings_map("2026-12-24") == {}
+
 
