@@ -540,6 +540,16 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         <div id="pf-brake-banner" class="hidden p-2.5 rounded-lg border text-xs leading-snug"></div>
       </div>
 
+      <!-- Algorithmic Switching / Replacement Proposals (案1) -->
+      <div id="pf-switch-card" class="hidden bg-[var(--card)] border border-indigo-500/40 rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <h3 class="text-sm font-bold text-indigo-600 dark:text-indigo-400">🔄 銘柄入れ替え提案（案1：枠逼迫時の期待値スイッチング）</h3>
+          <span id="pf-switch-count" class="text-xs text-[var(--muted-foreground)] tabular-nums">0件</span>
+        </div>
+        <p class="text-[11px] text-[var(--muted-foreground)]">条件：余力/Heat逼迫時に、保有3営業日以上＆実践B以下 → 新規実践S（RR 1.8以上・スコア差+20pt以上）へ入替可能</p>
+        <div id="pf-switch-actions" class="space-y-2 text-xs"></div>
+      </div>
+
       <!-- Algorithmic Recommended Actions: SELL / SL & BUY -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
@@ -639,8 +649,8 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           </div>
         </div>
         <div class="p-2.5 rounded-lg bg-[var(--accent)]/35 border border-[var(--primary)]/25 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
-          📩 <strong class="text-[var(--foreground)]">Gmail / Discord で「売り・SL調整アラート」を自動受信する方法（完全非公開）</strong>：
-          上の「<strong>JSON書出</strong>」でコピーした内容を、GitHubリポジトリの <code>Settings → Secrets and variables → Actions</code> に <strong><code>PORTFOLIO_JSON</code></strong> として登録してください。1日3回の定時通知（07:37 / 12:12 / 16:17 JST）に保有株の売り・SL調整アラートと推奨買いが自動で届きます（暗号化SecretのためGitHub Pagesや他人には一切非公開です）。
+          📩 <strong class="text-[var(--foreground)]">Gmail / Discord で「売り・入替・買い」を自動受信する方法（完全非公開）</strong>：
+          上の「<strong>JSON書出</strong>」でコピーした内容を、GitHubリポジトリの <code>Settings → Secrets and variables → Actions</code> に <strong><code>PORTFOLIO_JSON</code></strong> として登録してください。1日3回の定時通知（07:37 / 12:12 / 16:17 JST）に <strong>保有株の売り・SL調整アラート／銘柄入れ替え提案（案1）／推奨買い</strong> がまとめて届きます（暗号化SecretのためGitHub Pagesや他人には一切非公開です）。
         </div>
       </div>
     </section>
@@ -1127,6 +1137,21 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       return {{ code: "HOLD", severity: 0, badge: "✅ 保有継続", cls: "bg-[var(--secondary)] text-[var(--muted-foreground)] border-[var(--border)]", note: `TPまで${{toTp !== null ? fmtPct(toTp) : "—"}} ／ SLまで${{toSl !== null ? fmtPct(toSl) : "—"}}` }};
     }}
 
+    function calcBizDaysBetween(d1, d2) {{
+      if (!d1 || !d2) return 0;
+      const t1 = Date.parse(String(d1).slice(0, 10) + "T00:00:00Z");
+      const t2 = Date.parse(String(d2).slice(0, 10) + "T00:00:00Z");
+      if (!isFinite(t1) || !isFinite(t2) || t2 <= t1) return 0;
+      let cnt = 0;
+      const cur = new Date(t1 + 86400000);
+      while (cur.getTime() <= t2) {{
+        const dow = cur.getUTCDay();
+        if (dow !== 0 && dow !== 6) cnt += 1;
+        cur.setUTCDate(cur.getUTCDate() + 1);
+      }}
+      return cnt;
+    }}
+
     function computePortfolioMetrics(pf) {{
       const fx = getUsdJpyRate();
       const s = pf.settings || DEFAULT_PF.settings;
@@ -1151,6 +1176,9 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const slRiskPerShare = Math.max(0, Number(pos.entry_price) - Number(pos.sl_price || 0));
         const heatJpy = slRiskPerShare * Number(pos.shares) * rate;
         const daysHeld = calcDaysBetween(pos.entry_date, asOf);
+        const bizDaysHeld = calcBizDaysBetween(pos.entry_date, asOf);
+        const liveScore = sc ? Number(sc.adjusted_score || 0) : null;
+        const liveRank = sc ? (sc.adjusted_rank || sc.base_rank || "") : "";
         const sellAlert = evaluateSellAlert(pos, item, sc, curPx, pnlPct, daysHeld);
 
         investedCostJpy += costJpy;
@@ -1169,6 +1197,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           pnlPct,
           heatJpy,
           daysHeld,
+          bizDaysHeld,
+          themes,
+          liveScore,
+          liveRank,
           sellAlert,
         }});
       }});
@@ -1199,6 +1231,157 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         heldThemes,
         urgentCount,
       }};
+    }}
+
+    function findSwitchProposals(pfM, horizonKey) {{
+      const hz = horizonKey || state.horizon || "short";
+      const allPos = pfM.positions || [];
+      if (!allPos.length) return [];
+      const sigMap = new Map((DATA.signals || []).map(x => [x.code, x]));
+      const totalEq = Math.max(1, Number(pfM.totalEquityJpy || 1));
+
+      // 1. 枠逼迫でそのまま買えない新規S候補 (RR >= 1.8)
+      const constrained = [];
+      (DATA.signals || []).forEach(item => {{
+        if (pfM.heldCodes.has(item.code)) return;
+        const sc = item[hz];
+        if (!sc) return;
+        const adjRk = sc.adjusted_rank || sc.base_rank || "C";
+        const rr = Number(sc.risk_reward_ratio || 0);
+        if (adjRk !== "S" || rr < 1.8) return;
+        const adjNow = evalPortfolioAdjustment(item, sc, pfM);
+        const szNow = calcRecommendedSize(item, sc, pfM);
+        const canBuyNow = item.currency === "USD" ? (szNow.shares >= 1) : (szNow.shares >= 100 || szNow.kabuMini >= 1);
+        const isConstrained = adjNow.blocked || adjNow.pfRank !== "S" || !canBuyNow || (pfM.cashPct < 25.0 && item.currency !== "USD" && szNow.shares < 100);
+        if (isConstrained) {{
+          constrained.push({{ item, sc, buyScore: Number(sc.adjusted_score || 0), buyRr: rr }});
+        }}
+      }});
+      if (!constrained.length) return [];
+      constrained.sort((a, b) => (b.buyScore !== a.buyScore) ? (b.buyScore - a.buyScore) : (b.buyRr - a.buyRr));
+
+      // 2. 売却対象となる保有株 (3営業日以上・SL/TP未到達・現在実践B/C)
+      const victims = [];
+      allPos.forEach(p => {{
+        if (Number(p.bizDaysHeld || 0) < 3) return;
+        if (p.sellAlert && (p.sellAlert.code === "SL_HIT" || p.sellAlert.code === "TP_HIT")) return;
+        const sItem = sigMap.get(p.code);
+        if (!sItem) return;
+        const sellSc = sItem[p.horizon] || sItem[hz];
+        if (!sellSc) return;
+        const sellRank = sellSc.adjusted_rank || sellSc.base_rank || "";
+        if (!["B", "C"].includes(sellRank)) return;
+        victims.push({{ sellPos: p, sellRank, sellScore: Number(sellSc.adjusted_score || 0) }});
+      }});
+      if (!victims.length) return [];
+      victims.sort((a, b) => a.sellScore - b.sellScore);
+
+      const usedIds = new Set();
+      const usedBuys = new Set();
+      const proposals = [];
+      for (const c of constrained) {{
+        if (usedBuys.has(c.item.code)) continue;
+        for (const v of victims) {{
+          if (usedIds.has(v.sellPos.id)) continue;
+          const scoreGap = c.buyScore - v.sellScore;
+          if (scoreGap < 20.0) continue;
+
+          const freedMkt = Number(v.sellPos.mktJpy || 0);
+          const freedHeat = Number(v.sellPos.heatJpy || 0);
+          const newCash = Number(pfM.cashJpy || 0) + freedMkt;
+          const newInv = Math.max(0, Number(pfM.investedMarketJpy || 0) - freedMkt);
+          const newHeat = Math.max(0, Number(pfM.currentHeatJpy || 0) - freedHeat);
+          const newThemes = new Map();
+          allPos.forEach(op => {{
+            if (op.id === v.sellPos.id) return;
+            (op.themes || []).forEach(th => {{ if (!newThemes.has(th)) newThemes.set(th, op.code); }});
+          }});
+          const postMetrics = Object.assign({{}}, pfM, {{
+            cashJpy: newCash,
+            cashPct: (newCash / totalEq) * 100,
+            investedMarketJpy: newInv,
+            investedPct: (newInv / totalEq) * 100,
+            currentHeatJpy: newHeat,
+            heatPct: (newHeat / totalEq) * 100,
+            heldThemes: newThemes,
+          }});
+          const postAdj = evalPortfolioAdjustment(c.item, c.sc, postMetrics);
+          if (postAdj.blocked || postAdj.pfRank !== "S") continue;
+          const postSz = calcRecommendedSize(c.item, c.sc, postMetrics);
+          const canBuyAfter = c.item.currency === "USD" ? (postSz.shares >= 1) : (postSz.shares >= 100 || postSz.kabuMini >= 1);
+          if (!canBuyAfter) continue;
+
+          usedIds.add(v.sellPos.id);
+          usedBuys.add(c.item.code);
+          proposals.push({{
+            horizon: hz,
+            sellPos: v.sellPos,
+            sellRank: v.sellRank,
+            sellScore: v.sellScore,
+            buyItem: c.item,
+            buySc: c.sc,
+            scoreGap,
+            postAdj,
+            postSz,
+          }});
+          break;
+        }}
+        if (proposals.length >= 3) break;
+      }}
+      return proposals;
+    }}
+
+    function executeVirtualSwitch(posId, sellPrice, buyCode, buyShares, buyPrice, horizon) {{
+      const buyItem = (DATA.signals || []).find(x => x.code === buyCode);
+      if (!buyItem) return;
+      const pf = loadPortfolio();
+      const idx = pf.positions.findIndex(p => p.id === posId);
+      if (idx < 0) return;
+      const sellPos = pf.positions[idx];
+      const fxSell = sellPos.currency === "USD" ? getUsdJpyRate() : 1.0;
+      const pnlJpy = (Number(sellPrice) - Number(sellPos.entry_price)) * Number(sellPos.shares) * fxSell;
+      const pnlPct = sellPos.entry_price > 0 ? ((Number(sellPrice) / Number(sellPos.entry_price) - 1) * 100) : 0;
+      const asOf = (DATA.meta && DATA.meta.as_of_date) || "";
+      pf.closed_trades.unshift({{
+        id: sellPos.id,
+        code: sellPos.code,
+        name: sellPos.name,
+        currency: sellPos.currency,
+        horizon: sellPos.horizon,
+        shares: sellPos.shares,
+        entry_date: sellPos.entry_date,
+        entry_price: sellPos.entry_price,
+        exit_date: asOf,
+        exit_price: Number(sellPrice),
+        pnl_jpy: Math.round(pnlJpy),
+        pnl_pct: Number(pnlPct.toFixed(2)),
+        reason: `入替売却→${{buyCode}}`,
+      }});
+      pf.positions.splice(idx, 1);
+
+      const hz = horizon || state.horizon || "short";
+      const sc = buyItem[hz] || buyItem.short || buyItem.mid;
+      pf.positions.push({{
+        id: "p_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+        code: buyItem.code,
+        name: buyItem.name,
+        currency: buyItem.currency || "JPY",
+        horizon: hz,
+        shares: Math.round(buyShares),
+        entry_price: Number(buyPrice),
+        entry_date: asOf,
+        tp_price: sc ? Number(sc.tp_price) : 0,
+        sl_price: sc ? Number(sc.sl_price) : 0,
+        style_tag: sc ? sc.style_tag : "",
+        themes: buyItem.themes || [],
+        breakeven_locked: false,
+      }});
+      savePortfolio(pf);
+      renderPortfolioTab();
+      renderSignalsTab();
+      if (state.selectedCode === sellPos.code || state.selectedCode === buyCode) {{
+        openDetail(state.selectedCode);
+      }}
     }}
 
     function evalPortfolioAdjustment(item, sc, pfM) {{
@@ -1377,27 +1560,36 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       }}
     }}
 
-    function maybeFireBrowserSellNotification(pfM, fromUserClick) {{
+    function maybeFireBrowserSellNotification(pfM, fromUserClick, switches) {{
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
       const urgent = (pfM.positions || []).filter(p => p.sellAlert.severity >= 2).sort((a, b) => b.sellAlert.severity - a.sellAlert.severity);
-      if (!urgent.length) return;
+      const swList = Array.isArray(switches) ? switches : [];
+      if (!urgent.length && !swList.length) return;
       const asOf = (DATA.meta && DATA.meta.as_of_date) || "latest";
-      const sig = `${{asOf}}_${{urgent.map(p => p.code + ":" + p.sellAlert.code).join(",")}}`;
+      const sig = `${{asOf}}_${{urgent.map(p => p.code + ":" + p.sellAlert.code).join(",")}}_sw:${{swList.map(s => s.sellPos.code + ">" + s.buyItem.code).join(",")}}`;
       if (!fromUserClick) {{
         try {{
           if (window.localStorage.getItem(PF_NOTIFIED_KEY) === sig) return;
         }} catch (e) {{}}
       }}
       try {{
-        const body = urgent.slice(0, 3).map(p => `${{p.code}} ${{p.name}}: ${{p.sellAlert.badge}}`).join(" / ");
-        new Notification(`仮想PF 売り・SL調整アラート (${{urgent.length}}件)`, {{ body }});
+        const parts = [];
+        if (urgent.length) parts.push(...urgent.slice(0, 2).map(p => `${{p.code}} ${{p.name}}: ${{p.sellAlert.badge}}`));
+        if (swList.length) parts.push(...swList.slice(0, 2).map(s => `入替: ${{s.sellPos.code}}→${{s.buyItem.code}}`));
+        const title = (urgent.length && swList.length)
+          ? `仮想PF 売り${{urgent.length}}件 / 入替${{swList.length}}件`
+          : urgent.length
+            ? `仮想PF 売り・SL調整アラート (${{urgent.length}}件)`
+            : `仮想PF 銘柄入替提案 (${{swList.length}}件)`;
+        new Notification(title, {{ body: parts.join(" / ") }});
         window.localStorage.setItem(PF_NOTIFIED_KEY, sig);
       }} catch (e) {{}}
     }}
 
-    function renderGlobalPfAlert(pfM) {{
+    function renderGlobalPfAlert(pfM, switches) {{
       const bar = document.getElementById("pf-global-alert");
       if (!bar) return;
+      const swList = Array.isArray(switches) ? switches : [];
       const sellAlerts = (pfM.positions || []).filter(p => p.sellAlert.severity >= 1).sort((a, b) => b.sellAlert.severity - a.sellAlert.severity);
       let buyCount = 0;
       (DATA.signals || []).forEach(item => {{
@@ -1419,16 +1611,31 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
             : "⏱️期限見直し";
           return `${{esc(p.code)}} ${{esc(p.name)}} [${{tag}}]`;
         }}).join(" ／ ");
+        const swPart = swList.length > 0 ? ` ｜ <span class="text-indigo-600 dark:text-indigo-400 font-bold">🔄 入替提案 ${{swList.length}}件</span>` : "";
         bar.className = barCls;
         bar.innerHTML = `
           <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             <span class="font-bold ${{isUrgent ? "text-[var(--error)]" : "text-amber-600 dark:text-amber-400"}}">🔔 仮想PFアラート：🔴 売り/SL調整 ${{sellAlerts.length}}件</span>
-            <span class="text-[var(--foreground)] truncate">（${{snippet}}）</span>
+            <span class="text-[var(--foreground)] truncate">（${{snippet}}）</span>${{swPart}}
             <span class="text-[var(--muted-foreground)]">｜ 🟢 買い推奨 ${{buyCount}}件</span>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" onclick="state.tab='signals'; state.filter='PF_SELL'; renderTabs(); renderSignalsTab();" class="px-2 py-1 rounded-lg bg-[var(--error)] text-white text-[11px] font-bold">🔴 売りタグ一覧</button>
             <button type="button" onclick="state.tab='portfolio'; renderTabs();" class="px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] font-bold">💼 仮想PFで確認 ▸</button>
+          </div>
+        `;
+        return;
+      }}
+      if (swList.length > 0) {{
+        const s0 = swList[0];
+        bar.className = "rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm";
+        bar.innerHTML = `
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="font-bold text-indigo-600 dark:text-indigo-400">🔔 仮想PFアラート：🔄 銘柄入替提案 ${{swList.length}}件</span>
+            <span class="text-[var(--foreground)] truncate">（売:${{esc(s0.sellPos.code)}} → 買:${{esc(s0.buyItem.code)}} / 差+${{s0.scoreGap.toFixed(0)}}pt）</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="state.tab='portfolio'; renderTabs();" class="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold">💼 仮想PFで確認 ▸</button>
           </div>
         `;
         return;
@@ -1557,18 +1764,20 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       if (mBtn) mBtn.className = `pfhz-btn px-2.5 py-1 rounded-md text-xs font-bold ${{!isShort ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}}`;
 
       // Update urgent badge on nav tab + top alert bar + browser notification
+      const switches = findSwitchProposals(pfM, state.horizon);
+      const badgeTotal = pfM.urgentCount + switches.length;
       const tabBadge = document.getElementById("pf-tab-badge");
       if (tabBadge) {{
-        if (pfM.urgentCount > 0) {{
-          tabBadge.textContent = String(pfM.urgentCount);
+        if (badgeTotal > 0) {{
+          tabBadge.textContent = String(badgeTotal);
           tabBadge.classList.remove("hidden");
         }} else {{
           tabBadge.classList.add("hidden");
         }}
       }}
-      renderGlobalPfAlert(pfM);
+      renderGlobalPfAlert(pfM, switches);
       updateBrowserNotifyBtn();
-      maybeFireBrowserSellNotification(pfM, false);
+      maybeFireBrowserSellNotification(pfM, false, switches);
 
       // Populate settings inputs
       const scMap = {{
@@ -1643,6 +1852,41 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         }}
         bb.className = `p-2.5 rounded-lg border text-xs leading-snug ${{cls}}`;
         bb.textContent = msg;
+      }}
+
+      // 0) Algorithmic Switching Proposals (案1)
+      const swCard = document.getElementById("pf-switch-card");
+      const swCntEl = document.getElementById("pf-switch-count");
+      const swListEl = document.getElementById("pf-switch-actions");
+      if (swCard && swListEl) {{
+        if (swCntEl) swCntEl.textContent = `${{switches.length}}件`;
+        if (!switches.length) {{
+          swCard.classList.add("hidden");
+          swListEl.innerHTML = "";
+        }} else {{
+          swCard.classList.remove("hidden");
+          swListEl.innerHTML = switches.map(s => `
+            <div class="p-2.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="font-bold flex items-center gap-1 flex-wrap">
+                  <span class="px-1.5 py-0.5 rounded bg-[var(--error)]/15 text-[var(--error)] text-[11px]">売</span>
+                  <button type="button" onclick="openDetail('${{s.sellPos.code}}')" class="underline hover:text-[var(--primary)]">${{esc(s.sellPos.code)}} ${{esc(s.sellPos.name)}}</button>
+                  <span class="text-[11px] font-normal text-[var(--muted-foreground)]">(保有${{s.sellPos.bizDaysHeld}}営業日 / 実践${{s.sellRank}} ${{s.sellScore.toFixed(0)}}点 / <span class="${{pctClass(s.sellPos.pnlPct)}}">${{fmtPct(s.sellPos.pnlPct)}}</span>)</span>
+                </div>
+                <span class="text-xs font-extrabold text-indigo-600 dark:text-indigo-400">差 +${{s.scoreGap.toFixed(0)}}pt</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="font-bold flex items-center gap-1 flex-wrap">
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-[var(--success)] text-[11px]">買</span>
+                  <button type="button" onclick="openDetail('${{s.buyItem.code}}')" class="underline hover:text-[var(--primary)]">${{s.buyItem.is_watchlist ? "★" : ""}}${{esc(s.buyItem.code)}} ${{esc(s.buyItem.name)}}</button>
+                  <span class="text-[11px] font-normal text-[var(--muted-foreground)]">(実践S ${{Number(s.buySc.adjusted_score).toFixed(0)}}点 / RR 1:${{Number(s.buySc.risk_reward_ratio).toFixed(2)}})</span>
+                </div>
+                <button type="button" onclick="executeVirtualSwitch('${{s.sellPos.id}}', ${{s.sellPos.curPx}}, '${{s.buyItem.code}}', ${{s.postSz.defaultShares}}, ${{s.buyItem.close}}, '${{s.horizon}}')" class="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-bold hover:opacity-90">🔄 仮想入替を実行（売→買）</button>
+              </div>
+              <div class="text-[11px] text-[var(--foreground)]">入替後の推奨サイズ：${{esc(s.postSz.label)}}</div>
+            </div>
+          `).join("");
+        }}
       }}
 
       // 1) Recommended SELL / SL Actions
@@ -1941,6 +2185,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         return;
       }}
 
+      const switchList = findSwitchProposals(pfMetrics, state.horizon);
+      const switchSellCodes = new Set(switchList.map(s => s.sellPos.code));
+      const switchBuyCodes = new Set(switchList.map(s => s.buyItem.code));
+
       listEl.innerHTML = filtered.slice(0, 120).map(item => {{
         const sc = item[state.horizon];
         const activeRank = state.sortAdjusted ? (sc.adjusted_rank || sc.base_rank) : sc.base_rank;
@@ -1955,6 +2203,12 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         const actionBadge = (act && act.label)
           ? `<span class="px-1.5 py-0.5 rounded ${{act.cls}}">${{esc(act.label)}}</span>`
           : "";
+        const isUrgentSell = Boolean(act && act.pos && (act.pos.sellAlert.code === "SL_HIT" || act.pos.sellAlert.code === "TP_HIT"));
+        const switchBadge = (switchSellCodes.has(item.code) && !isUrgentSell)
+          ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/40 font-bold">🔄 入替売候補</span>`
+          : switchBuyCodes.has(item.code)
+            ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/40 font-bold">🔄 入替買候補</span>`
+            : "";
         const pfBrakeBadge = (act && !act.pos && act.adj && act.adj.penalty > 0 && !act.adj.blocked)
           ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{act.adj.penalty}}pt</span>`
           : "";
@@ -1980,6 +2234,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                   <span class="px-2 py-0.5 rounded-md font-medium bg-[var(--accent)] text-[var(--primary)]">${{sc.style_label}}</span>
                   ${{capBadge}}
                   ${{actionBadge}}
+                  ${{switchBadge}}
                   ${{pfBrakeBadge}}
                   ${{sdBadges}}
                   ${{themeTags}}

@@ -14,7 +14,7 @@ import base64
 import json
 import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,26 @@ def _days_between(d1: str, d2: str) -> int:
         return max(0, (dt2 - dt1).days)
     except ValueError:
         return 0
+
+
+def _biz_days_between(d1: str, d2: str) -> int:
+    """d1 < d <= d2 の平日(月〜金)営業日数を返す."""
+    if not d1 or not d2:
+        return 0
+    try:
+        dt1 = datetime.strptime(str(d1)[:10], "%Y-%m-%d").date()
+        dt2 = datetime.strptime(str(d2)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return 0
+    if dt2 <= dt1:
+        return 0
+    cnt = 0
+    cur = dt1 + timedelta(days=1)
+    while cur <= dt2:
+        if cur.weekday() < 5:
+            cnt += 1
+        cur += timedelta(days=1)
+    return cnt
 
 
 def load_portfolio_config(
@@ -445,6 +465,11 @@ def evaluate_portfolio_for_notification(
         sl_risk_per_share = max(0.0, entry_price - sl_price)
         heat_jpy = sl_risk_per_share * shares * rate
         days_held = _days_between(str(pos.get("entry_date", "")), as_of_date)
+        biz_days_held = _biz_days_between(str(pos.get("entry_date", "")), as_of_date)
+        pos_horizon = str(pos.get("horizon", "short")).lower()
+        pos_sc = (sig_item.get(pos_horizon) or sig_item.get("short") or sig_item.get("mid")) if sig_item else None
+        live_score = float(pos_sc.get("adjusted_score")) if (pos_sc and pos_sc.get("adjusted_score") is not None) else None
+        live_rank = str(pos_sc.get("adjusted_rank") or pos_sc.get("base_rank") or "") if pos_sc else ""
 
         pos_norm = {**pos, "code": code, "currency": currency, "entry_price": entry_price, "shares": shares}
         alert = evaluate_sell_alert(
@@ -463,24 +488,31 @@ def evaluate_portfolio_for_notification(
         current_heat_jpy += heat_jpy
         held_codes.add(code)
 
-        themes = (sig_item.get("themes") if sig_item else None) or (pos.get("themes") or [])
+        themes = list((sig_item.get("themes") if sig_item else None) or (pos.get("themes") or []))
         for th in themes:
             if th not in held_themes:
                 held_themes[str(th)] = code
 
         evaluated_positions.append(
             {
+                "pos_id": str(pos.get("id") or f"idx_{len(evaluated_positions)}_{code}"),
                 "code": code,
                 "name": str((sig_item.get("name") if sig_item else None) or pos.get("name") or code),
                 "currency": currency,
-                "horizon": str(pos.get("horizon", "short")).lower(),
+                "horizon": pos_horizon,
                 "shares": int(round(shares)),
                 "entry_price": entry_price,
                 "cur_px": cur_px,
                 "cur_px_str": _fmt_price(cur_px, currency),
+                "mkt_jpy": round(mkt_jpy),
+                "heat_jpy": round(heat_jpy),
                 "pnl_jpy": round(pnl_jpy),
                 "pnl_pct": round(pnl_pct, 2),
                 "days_held": days_held,
+                "biz_days_held": biz_days_held,
+                "themes": themes,
+                "live_score": live_score,
+                "live_rank": live_rank,
                 "sell_alert": alert,
             }
         )
@@ -567,11 +599,180 @@ def evaluate_portfolio_for_notification(
         cands.sort(key=lambda x: (x["pf_score"], x["base_adj_score"], 1 if x["is_watchlist"] else 0), reverse=True)
         return cands[:5]
 
+    sw_short = find_switch_proposals(evaluated_positions, latest_signals_map, pf_metrics, regime_info, "short")
+    sw_mid = find_switch_proposals(evaluated_positions, latest_signals_map, pf_metrics, regime_info, "mid")
+
     return {
         **pf_metrics,
         "position_count": len(evaluated_positions),
         "sell_alerts": sell_alerts,
         "urgent_sell_count": urgent_sell_count,
+        "switch_proposals_short": sw_short,
+        "switch_proposals_mid": sw_mid,
+        "switch_count": len(sw_short) + len(sw_mid),
         "buy_candidates_short": _collect_buys("short"),
         "buy_candidates_mid": _collect_buys("mid"),
     }
+
+
+def find_switch_proposals(
+    evaluated_positions: list[dict[str, Any]],
+    latest_signals_map: dict[str, dict[str, Any]],
+    pf_metrics: dict[str, Any],
+    regime_info: dict[str, Any] | None,
+    horizon_key: str = "short",
+    max_proposals: int = 3,
+) -> list[dict[str, Any]]:
+    """案1（バランス型）の銘柄入れ替え提案を算出する.
+
+    発動条件（すべて必須）:
+      1. 余力/Heat枠が逼迫し、新規実践S(RR>=1.8)をそのまま買えない状態
+      2. 保有株が3営業日以上経過・SL/TP未到達・現在チャート実践B以下
+      3. スコア差 (新規実践S - 保有株) >= +20.0pt
+      4. 入替後の仮想状態（売却代金回収・Heat解放・テーマ更新）で新規Sが実行可能
+    """
+    if not evaluated_positions:
+        return []
+
+    held_codes = set(pf_metrics.get("held_codes") or set())
+    total_equity = float(pf_metrics.get("total_equity_jpy") or 1.0)
+    cash_pct = float(pf_metrics.get("cash_pct") or 0.0)
+
+    # 1. 枠逼迫でそのまま買えない強S候補を収集
+    constrained_buys: list[tuple[float, float, str, dict[str, Any], dict[str, Any]]] = []
+    for code, item in latest_signals_map.items():
+        if code in held_codes:
+            continue
+        sc = item.get(horizon_key)
+        if not sc:
+            continue
+        adj_rk = str(sc.get("adjusted_rank") or sc.get("base_rank") or "C")
+        rr = float(sc.get("risk_reward_ratio") or 0.0)
+        if adj_rk != "S" or rr < 1.8:
+            continue
+        adj_now = eval_portfolio_adjustment(item, sc, pf_metrics, regime_info)
+        sz_now = calc_recommended_size(item, sc, pf_metrics, regime_info)
+        currency = str(item.get("currency", "JPY"))
+        can_buy_now = (sz_now["shares"] >= 1) if currency == "USD" else (sz_now["shares"] >= 100 or sz_now["kabu_mini"] >= 1)
+        is_constrained = (
+            bool(adj_now["blocked"])
+            or adj_now["pf_rank"] != "S"
+            or (not can_buy_now)
+            or (cash_pct < 25.0 and currency != "USD" and sz_now["shares"] < 100)
+        )
+        if not is_constrained:
+            continue
+        constrained_buys.append((float(sc.get("adjusted_score") or 0.0), rr, code, item, sc))
+
+    if not constrained_buys:
+        return []
+    constrained_buys.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    # 2. 売却対象となる保有株（3営業日以上・SL/TP未到達・現在実践B/C）
+    victims: list[dict[str, Any]] = []
+    for p in evaluated_positions:
+        if int(p.get("biz_days_held") or 0) < 3:
+            continue
+        al_code = str((p.get("sell_alert") or {}).get("code") or "")
+        if al_code in ("SL_HIT", "TP_HIT"):
+            continue
+        sig_item = latest_signals_map.get(str(p.get("code") or ""))
+        if not sig_item:
+            continue
+        p_hz = str(p.get("horizon") or horizon_key).lower()
+        sell_sc = sig_item.get(p_hz) or sig_item.get(horizon_key)
+        if not sell_sc:
+            continue
+        sell_rk = str(sell_sc.get("adjusted_rank") or sell_sc.get("base_rank") or "")
+        if sell_rk not in ("B", "C"):
+            continue
+        sell_score = float(sell_sc.get("adjusted_score") or 0.0)
+        victims.append({**p, "_sell_rank": sell_rk, "_sell_score": sell_score})
+
+    if not victims:
+        return []
+    victims.sort(key=lambda x: x["_sell_score"])
+
+    used_pos_ids: set[str] = set()
+    used_buy_codes: set[str] = set()
+    proposals: list[dict[str, Any]] = []
+
+    for buy_score, buy_rr, buy_code, buy_item, buy_sc in constrained_buys:
+        if buy_code in used_buy_codes:
+            continue
+        for v in victims:
+            vid = str(v["pos_id"])
+            if vid in used_pos_ids:
+                continue
+            score_gap = buy_score - float(v["_sell_score"])
+            if score_gap < 20.0:
+                continue
+
+            # 3. 仮想売却後の残高・Heat・テーマで再判定
+            freed_mkt = float(v.get("mkt_jpy") or 0.0)
+            freed_heat = float(v.get("heat_jpy") or 0.0)
+            new_cash = float(pf_metrics.get("cash_jpy") or 0.0) + freed_mkt
+            new_inv = max(0.0, float(pf_metrics.get("invested_market_jpy") or 0.0) - freed_mkt)
+            new_heat = max(0.0, float(pf_metrics.get("current_heat_jpy") or 0.0) - freed_heat)
+            new_themes: dict[str, str] = {}
+            for op in evaluated_positions:
+                if str(op["pos_id"]) == vid:
+                    continue
+                for th in (op.get("themes") or []):
+                    if th not in new_themes:
+                        new_themes[str(th)] = str(op["code"])
+
+            post_metrics: dict[str, Any] = {
+                **pf_metrics,
+                "cash_jpy": new_cash,
+                "cash_pct": (new_cash / total_equity) * 100.0,
+                "invested_market_jpy": new_inv,
+                "invested_pct": (new_inv / total_equity) * 100.0,
+                "current_heat_jpy": new_heat,
+                "heat_pct": (new_heat / total_equity) * 100.0,
+                "held_themes": new_themes,
+            }
+            post_adj = eval_portfolio_adjustment(buy_item, buy_sc, post_metrics, regime_info)
+            if post_adj["blocked"] or post_adj["pf_rank"] != "S":
+                continue
+            post_sz = calc_recommended_size(buy_item, buy_sc, post_metrics, regime_info)
+            currency = str(buy_item.get("currency", "JPY"))
+            can_buy_after = (
+                (post_sz["shares"] >= 1)
+                if currency == "USD"
+                else (post_sz["shares"] >= 100 or post_sz["kabu_mini"] >= 1)
+            )
+            if not can_buy_after:
+                continue
+
+            used_pos_ids.add(vid)
+            used_buy_codes.add(buy_code)
+            proposals.append(
+                {
+                    "horizon": horizon_key,
+                    "sell_pos_id": vid,
+                    "sell_code": str(v["code"]),
+                    "sell_name": str(v["name"]),
+                    "sell_shares": int(v["shares"]),
+                    "sell_cur_px_str": str(v["cur_px_str"]),
+                    "sell_pnl_pct": round(float(v["pnl_pct"]), 2),
+                    "sell_biz_days": int(v["biz_days_held"]),
+                    "sell_rank": str(v["_sell_rank"]),
+                    "sell_score": round(float(v["_sell_score"]), 1),
+                    "buy_code": buy_code,
+                    "buy_name": str(buy_item.get("name") or buy_code),
+                    "buy_is_watchlist": bool(buy_item.get("is_watchlist", False)),
+                    "buy_score": round(buy_score, 1),
+                    "buy_rr": round(buy_rr, 2),
+                    "score_gap": round(score_gap, 1),
+                    "post_pf_rank": post_adj["pf_rank"],
+                    "post_pf_score": post_adj["pf_score"],
+                    "post_size_short": post_sz["size_short"],
+                    "post_size_label": post_sz["label"],
+                }
+            )
+            break
+        if len(proposals) >= max_proposals:
+            break
+
+    return proposals

@@ -26,11 +26,20 @@ def build_push_summary_text(
     reg_label = regime_info.get("regime_label", "中立")
     reg_bonus = regime_info.get("regime_bonus", 0.0)
     urgent_cnt = int((portfolio_report or {}).get("urgent_sell_count") or 0)
-    header = (
-        f"🚨【要対応・売りアラート{urgent_cnt}件】日本株スイング定時分析 ({as_of_date})"
-        if urgent_cnt > 0
-        else f"📊 **日本株スイング定時分析 ({as_of_date})**"
-    )
+    sw_s = list((portfolio_report or {}).get("switch_proposals_short") or [])[:2]
+    sw_m = list((portfolio_report or {}).get("switch_proposals_mid") or [])[:2]
+    sw_all = sw_s + sw_m
+    sw_cnt = int((portfolio_report or {}).get("switch_count") or len(sw_all))
+
+    if urgent_cnt > 0 and sw_cnt > 0:
+        header = f"🚨【要対応・売り{urgent_cnt}件/入替{sw_cnt}件】日本株スイング定時分析 ({as_of_date})"
+    elif urgent_cnt > 0:
+        header = f"🚨【要対応・売りアラート{urgent_cnt}件】日本株スイング定時分析 ({as_of_date})"
+    elif sw_cnt > 0:
+        header = f"🔄【銘柄入替提案{sw_cnt}件】日本株スイング定時分析 ({as_of_date})"
+    else:
+        header = f"📊 **日本株スイング定時分析 ({as_of_date})**"
+
     lines = [
         header,
         f"地合い: **{reg_label}** ({reg_bonus:+.1f}pt)",
@@ -64,6 +73,19 @@ def build_push_summary_text(
             lines.append(f"・保有{pos_cnt}銘柄すべて継続（売り・SL調整アラートなし）")
         else:
             lines.append("・保有ポジションなし（新規買い待機中）")
+
+        if sw_all:
+            lines.append("")
+            lines.append("🔄 **銘柄入れ替え提案（案1・枠逼迫時）**")
+            for sw in sw_all:
+                hz_jp = "中期" if sw.get("horizon") == "mid" else "短期"
+                star = "★" if sw.get("buy_is_watchlist") else ""
+                lines.append(
+                    f"・[🔄入替・{hz_jp}] 売:{sw['sell_code']} {sw['sell_name']}"
+                    f"(保有{sw['sell_biz_days']}営業日/実践{sw['sell_rank']} {sw['sell_score']:.0f}点/{sw['sell_pnl_pct']:+.1f}%) "
+                    f"→ 買:{star}{sw['buy_code']} {sw['buy_name']}"
+                    f"(実践S {sw['buy_score']:.0f}点/差+{sw['score_gap']:.0f}/RR {sw['buy_rr']:.2f}/{sw['post_size_short']})"
+                )
 
         buys_s = list(portfolio_report.get("buy_candidates_short") or [])[:3]
         buys_m = list(portfolio_report.get("buy_candidates_mid") or [])[:2]

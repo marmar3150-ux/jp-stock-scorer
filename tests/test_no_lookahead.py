@@ -488,6 +488,9 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "md-sd-box" in html
     assert "buildSupplyDemandBadges" in html
     assert "Phase 2a" in html
+    assert "pf-switch-card" in html
+    assert "findSwitchProposals" in html
+    assert "executeVirtualSwitch" in html
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:
@@ -889,5 +892,91 @@ def test_phase2a_jpx_parsers_and_storage(tmp_path) -> None:
     em = repo.get_next_earnings_map("2026-12-21")
     assert em["7203.T"]["next_earnings_date"] == "2026-12-23"
     assert repo.get_next_earnings_map("2026-12-24") == {}
+
+
+def test_portfolio_switching_proposals_and_gmail() -> None:
+    """案1スイッチング提案の発動条件（3営業日以上・B以下・新規S/RR1.8/差20pt・枠逼迫）とGmail文面を検証."""
+    from src.reporting.notifier import build_push_summary_text
+    from src.scoring.portfolio_advisor import evaluate_portfolio_for_notification
+
+    as_of = "2026-12-22"  # Tuesday (3+ biz days since 2026-12-16 Wed = Thu, Fri, Mon, Tue = 4 biz days)
+
+    def _sig(code: str, name: str, close: float, adj_score: float, adj_rank: str, sl: float, rr: float, themes: list[str]) -> dict:
+        sc = {
+            "adjusted_score": adj_score,
+            "adjusted_rank": adj_rank,
+            "base_rank": adj_rank,
+            "sl_price": sl,
+            "risk_reward_ratio": rr,
+            "rakuten_order_type": "IFO注文",
+            "indicator_details": {"cdl_label": "小陽線", "dow_trend": "UPTREND"},
+        }
+        return {
+            "code": code,
+            "name": name,
+            "currency": "JPY",
+            "is_watchlist": True,
+            "themes": themes,
+            "close": close,
+            "short": sc,
+            "mid": sc,
+        }
+
+    # Total capital = 1,000,000; 3 held positions cost 900,000 (cash = 100,000 = 10% < 25%, heat = 6.0% >= 6.0%!)
+    # Pos A: 4 biz days held, deteriorated to B (60pt) -> ELIGIBLE VICTIM (frees 300k & 2.0% heat)
+    # Pos B: 1 biz day held (2026-12-21 -> 2026-12-22), B (55pt) -> PROTECTED (<3 biz days)
+    # Pos C: 7 biz days held, still A (74pt) -> PROTECTED (rank A, not B/C)
+    # New Buy S: 86pt, RR=2.1 (gap=26 >= 20), close=1000, sl=960 -> BLOCKED before swap, feasible S after selling Pos A!
+    latest_signals = {
+        "1001.T": _sig("1001.T", "停滞株A", 1000.0, 60.0, "B", 933.3, 1.4, ["鉄鋼"]),
+        "1002.T": _sig("1002.T", "直後株B", 1000.0, 55.0, "B", 933.3, 1.4, ["海運"]),
+        "1003.T": _sig("1003.T", "好調株C", 1000.0, 74.0, "A", 933.3, 1.8, ["銀行"]),
+        "2001.T": _sig("2001.T", "本命S", 1000.0, 86.0, "S", 960.0, 2.1, ["半導体"]),
+        "2002.T": _sig("2002.T", "低RRS", 1000.0, 90.0, "S", 960.0, 1.5, ["防衛"]),  # RR < 1.8 -> excluded
+    }
+    pf_cfg = {
+        "settings": {
+            "initial_capital": 1_000_000,
+            "risk_per_trade_pct": 1.5,
+            "max_single_pct": 50,
+            "max_heat_pct": 6.0,
+            "use_brake": True,
+        },
+        "positions": [
+            {"id": "pA", "code": "1001.T", "name": "停滞株A", "horizon": "short", "shares": 300, "entry_price": 1000.0, "entry_date": "2026-12-16", "tp_price": 1200.0, "sl_price": 933.3},
+            {"id": "pB", "code": "1002.T", "name": "直後株B", "horizon": "short", "shares": 300, "entry_price": 1000.0, "entry_date": "2026-12-21", "tp_price": 1200.0, "sl_price": 933.3},
+            {"id": "pC", "code": "1003.T", "name": "好調株C", "horizon": "short", "shares": 300, "entry_price": 1000.0, "entry_date": "2026-12-11", "tp_price": 1200.0, "sl_price": 933.3},
+        ],
+        "closed_trades": [],
+    }
+    reg_bull = {"regime_bonus": 2.0, "regime_label": "良好", "reasons": []}
+    report = evaluate_portfolio_for_notification(
+        pf_cfg=pf_cfg,
+        latest_signals_map=latest_signals,
+        feature_dfs={},
+        regime_info=reg_bull,
+        as_of_date=as_of,
+    )
+    assert report["blocked_by_heat"] is True
+    assert len(report["switch_proposals_short"]) == 1
+    sw = report["switch_proposals_short"][0]
+    assert sw["sell_code"] == "1001.T"
+    assert sw["buy_code"] == "2001.T"
+    assert sw["score_gap"] == pytest.approx(26.0)
+    assert sw["post_pf_rank"] == "S"
+    assert "株(" in sw["post_size_short"]
+
+    # Gmail text when switch exists WITHOUT urgent sells
+    msg_sw = build_push_summary_text(as_of, reg_bull, [], [], [], [], portfolio_report=report)
+    assert msg_sw.startswith("🔄【銘柄入替提案")
+    assert "銘柄入れ替え提案（案1・枠逼迫時）" in msg_sw
+    assert "売:1001.T 停滞株A" in msg_sw
+    assert "買:★2001.T 本命S" in msg_sw
+
+    # Gmail text when BOTH urgent sell and switch exist
+    report_both = {**report, "urgent_sell_count": 1}
+    msg_both = build_push_summary_text(as_of, reg_bull, [], [], [], [], portfolio_report=report_both)
+    assert msg_both.startswith("🚨【要対応・売り1件/入替")
+
 
 
