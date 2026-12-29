@@ -491,6 +491,37 @@ def test_dashboard_tpsl_only_chart() -> None:
     assert "pf-switch-card" in html
     assert "findSwitchProposals" in html
     assert "executeVirtualSwitch" in html
+    assert "classifyBreakoutSubBadge" in html
+    assert "実体ブレイク" in html
+    assert "高値圏・加速" in html
+    assert "高値陰線" in html
+
+    import re
+    import shutil
+    import subprocess
+
+    if shutil.which("node"):
+        m = re.search(r"function classifyBreakoutSubBadge\(item, sc\)\s*\{[\s\S]*?\n    \}", html)
+        assert m is not None
+        js_code = (
+            m.group(0)
+            + """
+const basePrev = Array.from({length: 20}, () => ({o: 95, h: 100, l: 90, c: 96}));
+const rTrue = classifyBreakoutSubBadge({bars: [...basePrev, {o: 99, h: 105, l: 98, c: 103, sh1: 101}]}, {style_tag: "BREAKOUT"});
+const rBear = classifyBreakoutSubBadge({bars: [...basePrev, {o: 106, h: 107, l: 101, c: 102, sh1: 100}]}, {style_tag: "BREAKOUT"});
+const rAccel = classifyBreakoutSubBadge({bars: [...basePrev, {o: 96, h: 99, l: 95, c: 98, sh1: 100}]}, {style_tag: "BREAKOUT"});
+const rDip = classifyBreakoutSubBadge({bars: [...basePrev, {o: 96, h: 99, l: 95, c: 98, sh1: 100}]}, {style_tag: "DIP_BUY"});
+const rSh1 = classifyBreakoutSubBadge({bars: [...basePrev, {o: 95, h: 99, l: 94, c: 98, sh1: 97}]}, {style_tag: "BREAKOUT"});
+if (!rTrue || rTrue.kind !== "TRUE_BO") throw new Error("Expected TRUE_BO");
+if (!rSh1 || rSh1.kind !== "TRUE_BO") throw new Error("Expected TRUE_BO for SH1");
+if (!rBear || rBear.kind !== "BEAR_BO") throw new Error("Expected BEAR_BO");
+if (!rAccel || rAccel.kind !== "ACCEL_BO") throw new Error("Expected ACCEL_BO");
+if (rDip !== null) throw new Error("Expected null for DIP_BUY");
+"""
+        )
+        res = subprocess.run(["node", "-e", js_code], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+
 
 
 def test_v121_head_shoulders_and_rank_summary() -> None:

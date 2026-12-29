@@ -2213,6 +2213,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
           ? `<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-[var(--error)] font-semibold">PF補正 -${{act.adj.penalty}}pt</span>`
           : "";
         const sdBadges = buildSupplyDemandBadges(item);
+        const boSub = classifyBreakoutSubBadge(item, sc);
+        const boSubBadge = boSub
+          ? `<span title="${{esc(boSub.tip)}}" class="px-1.5 py-0.5 rounded ${{boSub.cls}}">${{boSub.label}}</span>`
+          : "";
         const cardBorder = (act && act.type === "SELL" && act.severity >= 2 && act.cardBorder)
           ? act.cardBorder
           : "border-[var(--border)]";
@@ -2232,6 +2236,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
                 </div>
                 <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs">
                   <span class="px-2 py-0.5 rounded-md font-medium bg-[var(--accent)] text-[var(--primary)]">${{sc.style_label}}</span>
+                  ${{boSubBadge}}
                   ${{capBadge}}
                   ${{actionBadge}}
                   ${{switchBadge}}
@@ -2288,6 +2293,43 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
       const n = Number(val);
       if (Math.abs(n) >= 10000) return (n / 10000).toFixed(1) + "万株";
       return Math.round(n).toLocaleString("ja-JP") + "株";
+    }}
+
+    function classifyBreakoutSubBadge(item, sc) {{
+      if (!sc || sc.style_tag !== "BREAKOUT") return null;
+      const accel = {{
+        kind: "ACCEL_BO",
+        label: "📈 高値圏・加速",
+        cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/35 font-medium",
+        tip: "高値未突破の上昇加速・ブレイク直前ゾーン（バックテスト上は好成績帯）",
+      }};
+      const bars = (item && Array.isArray(item.bars)) ? item.bars : [];
+      if (bars.length < 2) return accel;
+      const last = bars[bars.length - 1];
+      const cl = Number(last.c);
+      const op = Number(last.o);
+      const sh1 = (last.sh1 !== null && last.sh1 !== undefined) ? Number(last.sh1) : NaN;
+      const prevBars = bars.slice(Math.max(0, bars.length - 21), bars.length - 1);
+      const prevHighs = prevBars.map(b => Number(b.h)).filter(v => isFinite(v));
+      const h20 = prevHighs.length ? Math.max(...prevHighs) : NaN;
+      if (!isFinite(cl) || !isFinite(op)) return accel;
+      if (isFinite(h20) && cl > h20 && cl <= op) {{
+        return {{
+          kind: "BEAR_BO",
+          label: "⚠️ 高値陰線",
+          cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-semibold",
+          tip: "前20日高値を終値超えも陰線・十字引け（特に中期はダマシ警戒）",
+        }};
+      }}
+      if (cl > op && ((isFinite(h20) && cl > h20) || (isFinite(sh1) && cl > sh1))) {{
+        return {{
+          kind: "TRUE_BO",
+          label: "🔥 実体ブレイク",
+          cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/35 font-bold",
+          tip: "日足陽線の実体で前20日高値または直近スイング高値(SH1)を明確突破",
+        }};
+      }}
+      return accel;
     }}
 
     function buildSupplyDemandBadges(item) {{
@@ -2519,6 +2561,10 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
 
       const adjRank = sc.adjusted_rank || sc.base_rank;
       const rkCls = RANK_STYLE[adjRank] || RANK_STYLE.C;
+      const boSub = classifyBreakoutSubBadge(item, sc);
+      const boSubHtml = boSub
+        ? `<div class="mt-0.5"><span title="${{esc(boSub.tip)}}" class="inline-block px-1.5 py-0.5 rounded text-[11px] ${{boSub.cls}}">${{boSub.label}}</span></div>`
+        : "";
       document.getElementById("md-score-banner").innerHTML = `
         <div class="p-2.5 rounded-lg border ${{rkCls}}">
           <div class="text-[var(--muted-foreground)]">実践ランク / 総合スコア</div>
@@ -2531,6 +2577,7 @@ def render_dashboard_html(payload: dict[str, Any], standalone: bool = True) -> s
         <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
           <div class="text-[var(--muted-foreground)]">スタイル / RR比</div>
           <div class="text-sm font-bold">${{sc.style_label}} (1:${{sc.risk_reward_ratio.toFixed(2)}})</div>
+          ${{boSubHtml}}
         </div>
         <div class="p-2.5 rounded-lg bg-[var(--secondary)] border border-[var(--border)]">
           <div class="text-[var(--muted-foreground)]">TP利確 / SL損切</div>
