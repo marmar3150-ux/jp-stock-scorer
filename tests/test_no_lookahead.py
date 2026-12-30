@@ -62,7 +62,7 @@ def test_strict_no_lookahead_prefix_invariance():
         "atr14", "rsi14", "vol_ratio_20", "up_down_vol_ratio_20",
         "dow_s_sh1", "dow_s_sl1", "dow_s_trend", "dow_s_breakout",
         "dow_s_double_top_warn", "dow_s_head_shoulders_warn", "dow_s_double_bottom_bo",
-        "dow_m_sh1", "dow_m_sl1", "dow_m_trend",
+        "dow_m_sh1", "dow_m_sl1", "dow_m_trend", "dow_m_breakout",
         "dow_m_double_top_warn", "dow_m_head_shoulders_warn", "dow_m_double_bottom_bo",
         "cdl_hammer", "cdl_engulfing", "cdl_falling_knife", "rs_20d_vs_topix",
     ]
@@ -1010,4 +1010,132 @@ def test_portfolio_switching_proposals_and_gmail() -> None:
     assert msg_both.startswith("🚨【要対応・売り1件/入替")
 
 
+def test_plan_c_bugfixes_glitch_guard_mid_breakout_and_cooldown() -> None:
+    """プランC純粋バグ修正3点(因果異常値ガード・MID dow_m_breakout・adjusted_rankクールダウン)を検証."""
+    from pathlib import Path
+    from types import SimpleNamespace
 
+    from src.features.indicators import sanitize_ohlcv_causal
+
+    params, _, _, _ = load_all_configs()
+
+    # 1. 2日間 -90% ノイズ (382.7 -> 37.64 -> 37.14 -> 389.2) をフラット補完 & 厳格因果(前方一致)
+    seq_glitch = [380.0, 381.0, 382.7, 37.64, 37.14, 389.2, 383.0]
+    dates_g = pd.bdate_range("2026-03-25", periods=len(seq_glitch)).strftime("%Y-%m-%d").tolist()
+    df_glitch = pd.DataFrame(
+        [
+            {
+                "date": d,
+                "open": p,
+                "high": p * 1.005,
+                "low": p * 0.995,
+                "close": p,
+                "volume": 1000.0 * (10.0 if p < 50.0 else 1.0),
+                "turnover": p * 1000.0 * (10.0 if p < 50.0 else 1.0),
+            }
+            for d, p in zip(dates_g, seq_glitch)
+        ]
+    )
+    san_full = sanitize_ohlcv_causal(df_glitch)
+    assert san_full["close"].tolist() == pytest.approx([380.0, 381.0, 382.7, 382.7, 382.7, 389.2, 383.0])
+    for t in range(len(df_glitch)):
+        san_trunc = sanitize_ohlcv_causal(df_glitch.iloc[: t + 1].copy())
+        assert float(san_trunc.iloc[-1]["close"]) == pytest.approx(float(san_full.iloc[t]["close"]))
+
+    # 2. 永続的な未調整1:3分割 (5405 -> 1836 -> 1881 -> 1848 -> 1892 -> 1850) は max_glitch_bars=3 超過後に移行
+    seq_split = [5405.0, 1836.0, 1881.0, 1848.0, 1892.0, 1850.0]
+    dates_s = pd.bdate_range("2024-12-27", periods=len(seq_split)).strftime("%Y-%m-%d").tolist()
+    df_split = pd.DataFrame(
+        [
+            {"date": d, "open": p, "high": p, "low": p, "close": p, "volume": 1000.0, "turnover": p * 1000.0}
+            for d, p in zip(dates_s, seq_split)
+        ]
+    )
+    san_split = sanitize_ohlcv_causal(df_split)
+    assert san_split["close"].tolist() == pytest.approx([5405.0, 5405.0, 5405.0, 5405.0, 1892.0, 1850.0])
+
+    # 3. 2日間 -90% ノイズを混入させた系列で build_stock_features の ret_20d に異常値が出ないこと
+    syn = _make_synthetic_ohlcv(n=120, seed=77)
+    base_px = float(syn.loc[80, "close"])
+    for idx in (81, 82):
+        for col in ("open", "high", "low", "close"):
+            syn.loc[idx, col] = round(base_px * 0.1, 2)
+        syn.loc[idx, "volume"] = float(syn.loc[idx, "volume"]) * 10.0
+        syn.loc[idx, "turnover"] = syn.loc[idx, "close"] * syn.loc[idx, "volume"]
+    feat_clean = build_stock_features(syn, params=params)
+    r20_vals = feat_clean["ret_20d"].dropna()
+    assert float(r20_vals.min()) > -50.0
+    assert float(r20_vals.max()) < 100.0
+
+    # 4. scorer.py: MIDは dow_m_breakout、SHORTは dow_s_breakout を参照すること
+    def _mk_row(dow_s_bo: bool, dow_m_bo: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            date="2026-12-28",
+            open=1000.0,
+            high=1060.0,
+            low=995.0,
+            close=1050.0,
+            ma5=1020.0,
+            ma25=1000.0,
+            ma75=960.0,
+            ma5_slope=0.02,
+            ma25_slope=0.015,
+            ma75_slope=0.01,
+            dev_ma25_pct=5.0,
+            atr14=20.0,
+            bb_mid=1005.0,
+            bb_upper2=1065.0,
+            bb_z=1.55,
+            bb_width_pct_rank=40.0,
+            rsi14=62.0,
+            vol_ratio_20=1.6,
+            up_down_vol_ratio_20=1.4,
+            turnover_ratio_5_25=1.3,
+            rs_20d_vs_topix=3.0,
+            avg_turnover_5d=1_000_000_000.0,
+            high_20d_prev=1100.0,  # close(1050) < high_20d_prev にして d_bo のみで差が出る状態にする
+            dow_s_trend="UPTREND",
+            dow_m_trend="UPTREND",
+            dow_s_breakout=dow_s_bo,
+            dow_m_breakout=dow_m_bo,
+            dow_s_dist_sl1_atr=1.5,
+            dow_m_dist_sl1_atr=2.0,
+            dow_s_dist_sh1_atr=1.2,
+            dow_m_dist_sh1_atr=1.2,
+            dow_s_sl1=1020.0,
+            dow_s_sl2=990.0,
+            dow_m_sl1=1010.0,
+            dow_m_sl2=970.0,
+            dow_s_sh1=1090.0,
+            dow_m_sh1=1090.0,
+            dow_s_double_top_warn=False,
+            dow_m_double_top_warn=False,
+            dow_s_head_shoulders_warn=False,
+            dow_m_head_shoulders_warn=False,
+            dow_s_double_bottom_bo=False,
+            dow_m_double_bottom_bo=False,
+            cdl_label="通常足",
+            cdl_hammer=False,
+            cdl_engulfing=False,
+            cdl_falling_knife=False,
+            cdl_shooting_star=False,
+            cdl_weekly_hammer=False,
+            cdl_weekly_engulfing=False,
+        )
+
+    sc_m_s_only = score_stock_bar(_mk_row(True, False), None, horizon="MID", params=params)
+    sc_m_m_only = score_stock_bar(_mk_row(False, True), None, horizon="MID", params=params)
+    assert sc_m_s_only["style_tag"] == "BREAKOUT"
+    assert sc_m_m_only["style_tag"] == "BREAKOUT"
+    assert sc_m_m_only["indicator_details"]["pillars"]["dow"] > sc_m_s_only["indicator_details"]["pillars"]["dow"]
+
+    sc_s_s_only = score_stock_bar(_mk_row(True, False), None, horizon="SHORT", params=params)
+    sc_s_m_only = score_stock_bar(_mk_row(False, True), None, horizon="SHORT", params=params)
+    assert sc_s_s_only["style_tag"] == "BREAKOUT"
+    assert sc_s_m_only["style_tag"] == "BREAKOUT"
+    assert sc_s_s_only["indicator_details"]["pillars"]["dow"] > sc_s_m_only["indicator_details"]["pillars"]["dow"]
+
+    # 5. run_backtest.py のクールダウンキーが adjusted_rank になっていること
+    bt_src = Path("run_backtest.py").read_text(encoding="utf-8")
+    assert 'rk_key = (horizon, sc["adjusted_rank"])' in bt_src
+    assert 'rk_key = (horizon, sc["base_rank"])' not in bt_src

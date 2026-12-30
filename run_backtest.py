@@ -121,7 +121,8 @@ def run_backtest(refresh_data: bool = False) -> dict[str, Any]:
                 if sc["base_score"] < min_score_log:
                     continue
 
-                rk_key = (horizon, sc["base_rank"])
+                # 実践ランク(adjusted_rank)基準で連続重複シグナルを抑制
+                rk_key = (horizon, sc["adjusted_rank"])
                 if t - last_sig_idx.get(rk_key, -999) < cd:
                     continue
                 last_sig_idx[rk_key] = t

@@ -314,7 +314,7 @@ def score_stock_bar(
     # Pillar 1: ダウ理論・節目構造 (normalized 0..1 -> * w_dow)
     # ==================================================================
     d_trend = str(getattr(row, "dow_s_trend" if h_key == "short" else "dow_m_trend", "RANGE"))
-    d_bo = bool(getattr(row, "dow_s_breakout", False))
+    d_bo = bool(getattr(row, "dow_s_breakout" if h_key == "short" else "dow_m_breakout", False))
     dist_sl1 = _f(getattr(row, "dow_s_dist_sl1_atr" if h_key == "short" else "dow_m_dist_sl1_atr", np.nan))
     dist_sh1 = _f(getattr(row, "dow_s_dist_sh1_atr" if h_key == "short" else "dow_m_dist_sh1_atr", np.nan))
     s_sl1 = _f(getattr(row, "dow_s_sl1", np.nan))

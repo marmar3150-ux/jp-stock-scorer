@@ -6,6 +6,114 @@ import numpy as np
 import pandas as pd
 
 
+def sanitize_ohlcv_causal(
+    df: pd.DataFrame,
+    drop_ratio: float = 0.45,
+    spike_ratio: float = 2.20,
+    max_glitch_bars: int = 3,
+) -> pd.DataFrame:
+    """Yahoo Finance等の一時的な分割ノイズ・異常スパイクを厳格因果で平滑化する.
+
+    時刻 i においては [0..i] の情報のみを参照し、未来データを一切使わない。
+    1〜max_glitch_bars営業日以内の一時異常値は直前の正常終値でフラット補完する一方、
+    未調整の永続的な株式分割・併合(max_glitch_bars超過かつ前日比が整合的)では新水準へ移行する。
+    """
+    if df.empty or len(df) <= 1:
+        return df.copy().reset_index(drop=True)
+
+    out = df.copy().reset_index(drop=True)
+    opens = out["open"].to_numpy(dtype=float, copy=True)
+    highs = out["high"].to_numpy(dtype=float, copy=True)
+    lows = out["low"].to_numpy(dtype=float, copy=True)
+    closes = out["close"].to_numpy(dtype=float, copy=True)
+    raw_c = closes.copy()
+    has_vol = "volume" in out.columns
+    vols = out["volume"].to_numpy(dtype=float, copy=True) if has_vol else np.zeros(len(out), dtype=float)
+    raw_v = vols.copy()
+    has_to = "turnover" in out.columns
+    turnovers = out["turnover"].to_numpy(dtype=float, copy=True) if has_to else None
+
+    first_valid = -1
+    for idx, val in enumerate(raw_c):
+        if np.isfinite(val) and val > 0.0:
+            first_valid = idx
+            break
+    if first_valid < 0:
+        return out
+
+    last_valid_c = float(raw_c[first_valid])
+    last_valid_v = float(raw_v[first_valid]) if np.isfinite(raw_v[first_valid]) else 0.0
+    streak = 0
+
+    for i in range(first_valid + 1, len(out)):
+        c = float(raw_c[i])
+        if not np.isfinite(c) or c <= 0.0:
+            opens[i] = last_valid_c
+            highs[i] = last_valid_c
+            lows[i] = last_valid_c
+            closes[i] = last_valid_c
+            if has_vol:
+                vols[i] = last_valid_v
+            if turnovers is not None:
+                turnovers[i] = last_valid_c * last_valid_v
+            streak += 1
+            continue
+
+        ratio = c / last_valid_c
+        is_extreme = (ratio <= drop_ratio) or (ratio >= spike_ratio)
+        if not is_extreme:
+            streak = 0
+            last_valid_c = c
+            if np.isfinite(raw_v[i]):
+                last_valid_v = float(raw_v[i])
+            if not np.isfinite(opens[i]) or opens[i] <= 0.0 or opens[i] < c * drop_ratio or opens[i] > c * spike_ratio:
+                opens[i] = c
+            if not np.isfinite(lows[i]) or lows[i] <= 0.0 or lows[i] < c * drop_ratio:
+                lows[i] = min(c, opens[i])
+            if not np.isfinite(highs[i]) or highs[i] > c * spike_ratio:
+                highs[i] = max(c, opens[i])
+            continue
+
+        streak += 1
+        prev_raw_c = float(raw_c[i - 1])
+        step_consistent = (
+            np.isfinite(prev_raw_c)
+            and prev_raw_c > 0.0
+            and (drop_ratio < (c / prev_raw_c) < spike_ratio)
+        )
+        if streak > max_glitch_bars and step_consistent:
+            streak = 0
+            last_valid_c = c
+            if np.isfinite(raw_v[i]):
+                last_valid_v = float(raw_v[i])
+            if not np.isfinite(opens[i]) or opens[i] <= 0.0 or opens[i] < c * drop_ratio or opens[i] > c * spike_ratio:
+                opens[i] = c
+            if not np.isfinite(lows[i]) or lows[i] <= 0.0 or lows[i] < c * drop_ratio:
+                lows[i] = min(c, opens[i])
+            if not np.isfinite(highs[i]) or highs[i] > c * spike_ratio:
+                highs[i] = max(c, opens[i])
+            continue
+
+        opens[i] = last_valid_c
+        highs[i] = last_valid_c
+        lows[i] = last_valid_c
+        closes[i] = last_valid_c
+        if has_vol:
+            vols[i] = last_valid_v
+        if turnovers is not None:
+            turnovers[i] = last_valid_c * last_valid_v
+
+    out["open"] = opens
+    out["high"] = highs
+    out["low"] = lows
+    out["close"] = closes
+    if has_vol:
+        out["volume"] = vols
+    if turnovers is not None:
+        out["turnover"] = turnovers
+    return out
+
+
 def compute_indicators(df: pd.DataFrame, params: dict | None = None) -> pd.DataFrame:
     """日足OHLCVから因果的テクニカル指標を計算して追加したDataFrameを返す.
 
@@ -14,7 +122,7 @@ def compute_indicators(df: pd.DataFrame, params: dict | None = None) -> pd.DataF
     if df.empty:
         return df.copy()
 
-    out = df.copy().reset_index(drop=True)
+    out = sanitize_ohlcv_causal(df)
     ind_cfg = (params or {}).get("indicators", {})
     ma_windows = ind_cfg.get("ma_windows", [5, 25, 75, 200])
     slope_lb = int(ind_cfg.get("slope_lookback", 5))
